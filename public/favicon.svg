@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Amity University Online">
+  <rect width="64" height="64" rx="14" fill="#13294b" />
+  <rect x="6" y="6" width="52" height="52" rx="10" fill="none" stroke="#feca21" stroke-width="2.5" />
+  <path d="M32 15L18 48h6.4l2.8-7h9.6l2.8 7H46L32 15zm-2.6 20l2.6-7.1L34.6 35h-5.2z" fill="#ffffff" />
+  <rect x="20" y="50" width="24" height="3.2" rx="1.6" fill="#feca21" />
+</svg>

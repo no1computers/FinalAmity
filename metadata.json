@@ -1,0 +1,6 @@
+{
+  "name": "Online Amity",
+  "description": "Earn your degree from Amity Online University – India’s leading online education platform offering UGC-approved programs in MBA, BCA, MCA, BA, and more. Learn anywhere, anytime with expert faculty and global recognition.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

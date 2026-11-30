@@ -1,0 +1,311 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Header } from './components/Header';
+import { HeroBannerSlider } from './components/HeroBannerSlider';
+import { RankingAccreditation } from './components/RankingAccreditation';
+import { ProgramsSection, ProgramTab } from './components/ProgramsSection';
+import { WhyChooseSection } from './components/WhyChooseSection';
+import { GlobalPresenceSection } from './components/GlobalPresenceSection';
+import { CareerServicesSection } from './components/CareerServicesSection';
+import { SampleCertificateSection } from './components/SampleCertificateSection';
+import { LearnersWorkAt } from './components/LearnersWorkAt';
+import { GlobalCareerImpact } from './components/GlobalCareerImpact';
+import { AdmissionProcess } from './components/AdmissionProcess';
+import { BlogSection } from './components/BlogSection';
+import { FAQ } from './components/FAQ';
+import { ConnectQueriesCTA } from './components/ConnectQueriesCTA';
+import { Footer } from './components/Footer';
+import { ApplyModal, BlogLeadContext } from './components/ApplyModal';
+import { PublicBlogPages } from './components/PublicBlogPages';
+import { AdminAuthProvider } from './components/admin/AdminAuthContext';
+import { AdminRouter } from './components/admin/AdminRouter';
+
+function AppShell() {
+  const [pathname, setPathname] = useState(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
+  const [modalOpen, setModalOpen] = useState(false);
+  const [selectedCourse, setSelectedCourse] = useState('');
+  const [sourceEvent, setSourceEvent] = useState<'apply' | 'whatsappModal'>('apply');
+  const [blogContext, setBlogContext] = useState<BlogLeadContext | undefined>(undefined);
+  const [programTab, setProgramTab] = useState<ProgramTab>('ALL');
+  const hasOpenedModalRef = useRef(false);
+
+  const navigate = useCallback((to: string) => {
+    if (window.location.pathname !== to) {
+      window.history.pushState(null, '', to);
+    }
+    setPathname(window.location.pathname);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setPathname(window.location.pathname);
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const isAdminRoute = /^\/admin(?:\/|$)/i.test(pathname);
+  const isBlogRoute = /^\/(?:blogs|blog)(?:\/|$)/i.test(pathname);
+  const cleanPathname = pathname.replace(/\/+$/, '') || '/';
+  const isHomeRoute = cleanPathname === '/';
+  const isNotFoundRoute = !isHomeRoute && !isAdminRoute && !isBlogRoute;
+
+  useEffect(() => {
+    if (isAdminRoute || isBlogRoute) return;
+
+    const origin = window.location.origin;
+    const canonicalUrl = `${origin}/`;
+
+    let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (!canonical) {
+      canonical = document.createElement('link');
+      canonical.rel = 'canonical';
+      document.head.appendChild(canonical);
+    }
+    canonical.href = canonicalUrl;
+
+    let ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (!ogUrl) {
+      ogUrl = document.createElement('meta');
+      ogUrl.setAttribute('property', 'og:url');
+      document.head.appendChild(ogUrl);
+    }
+    ogUrl.content = canonicalUrl;
+
+    const ogImage = document.querySelector<HTMLMetaElement>('meta[property="og:image"]');
+    if (ogImage && ogImage.getAttribute('content')?.startsWith('/')) {
+      ogImage.content = `${origin}/og-cover.jpg`;
+    }
+
+    const robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+    if (isNotFoundRoute) {
+      if (robots) robots.content = 'noindex, nofollow';
+      document.title = 'Page Not Found | Amity University Online';
+      return;
+    }
+
+    if (robots) {
+      robots.content = 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
+    }
+    document.title = 'Amity University Online | UGC-Entitled Online Degrees';
+  }, [isAdminRoute, isBlogRoute, isNotFoundRoute]);
+
+  useEffect(() => {
+    if (isAdminRoute) return;
+    const timer = setTimeout(() => {
+      if (!hasOpenedModalRef.current) {
+        hasOpenedModalRef.current = true;
+        setSelectedCourse('');
+        setSourceEvent('apply');
+        setBlogContext(undefined);
+        setModalOpen(true);
+      }
+    }, 30000);
+    return () => clearTimeout(timer);
+  }, [isAdminRoute]);
+
+  const handleOpenModal = (
+    courseName?: string,
+    eventType: 'apply' | 'whatsappModal' = 'apply',
+    blogCtx?: BlogLeadContext
+  ) => {
+    hasOpenedModalRef.current = true;
+    setSelectedCourse(courseName || '');
+    setSourceEvent(eventType);
+    setBlogContext(blogCtx);
+    setModalOpen(true);
+  };
+
+  if (isAdminRoute) {
+    return <AdminRouter pathname={pathname} onNavigate={navigate} />;
+  }
+
+  if (isBlogRoute) {
+    return (
+      <>
+        <PublicBlogPages
+          pathname={pathname}
+          onNavigate={navigate}
+          onOpenApplyModal={handleOpenModal}
+        />
+        <ApplyModal
+          isOpen={modalOpen}
+          onClose={() => setModalOpen(false)}
+          defaultCourse={selectedCourse}
+          sourceEvent={sourceEvent}
+          blogContext={blogContext}
+        />
+      </>
+    );
+  }
+
+  if (isNotFoundRoute) {
+    return (
+      <div className="min-h-screen bg-white text-slate-900 flex flex-col">
+        <Header
+          onOpenModal={handleOpenModal}
+          onSelectProgramTab={(tab) => {
+            setProgramTab(tab);
+            navigate('/');
+          }}
+          onNavigate={navigate}
+        />
+        <main className="flex-1 flex items-center justify-center px-4 py-20 bg-slate-50">
+          <div className="max-w-lg w-full bg-white border border-gray-200 rounded-2xl p-8 text-center space-y-4 shadow-xs">
+            <p className="text-xs font-bold tracking-widest uppercase text-[#1a315b]">
+              Error 404
+            </p>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#13294b]">
+              Page Not Found
+            </h1>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              The page you requested does not exist or may have moved. Explore our UGC-entitled
+              online degree programs or read our official career guides.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={() => navigate('/')}
+                className="btn-primary px-5 py-2.5 rounded-lg text-sm font-semibold cursor-pointer"
+              >
+                Go to Homepage
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/blogs/')}
+                className="px-5 py-2.5 rounded-lg border border-gray-300 text-sm font-semibold text-[#13294b] hover:bg-gray-50 cursor-pointer"
+              >
+                Browse All Blogs
+              </button>
+            </div>
+          </div>
+        </main>
+        <Footer onOpenModal={handleOpenModal} />
+        <ApplyModal
+          isOpen={modalOpen}
+          onClose={() => setModalOpen(false)}
+          defaultCourse={selectedCourse}
+          sourceEvent={sourceEvent}
+          blogContext={blogContext}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-white text-slate-900 flex flex-col">
+      {/* 1. Top Navbar */}
+      <Header
+        onOpenModal={handleOpenModal}
+        onSelectProgramTab={(tab) => setProgramTab(tab)}
+        onNavigate={navigate}
+      />
+
+      <main className="flex-1">
+        {/* 2. Hero Banner Slider */}
+        <HeroBannerSlider onOpenModal={handleOpenModal} />
+
+        {/* 3. Ranking & Accreditation */}
+        <RankingAccreditation />
+
+        {/* 4. Top Online UG & PG Programs */}
+        <ProgramsSection
+          activeTab={programTab}
+          onTabChange={setProgramTab}
+          onApplyCourse={(course) =>
+            handleOpenModal(course, 'apply', {
+              sourceType: 'landing_page',
+              formName: 'Programs Card Apply Now',
+            })
+          }
+        />
+
+        {/* 5. Why Choose Online Amity? */}
+        <WhyChooseSection />
+
+        {/* 6. Limitless Learning With Our Global Presence */}
+        <GlobalPresenceSection />
+
+        {/* 7. Our Career Services, Designed for Growth */}
+        <CareerServicesSection
+          onOpenModal={() =>
+            handleOpenModal(undefined, 'apply', {
+              sourceType: 'landing_page',
+              formName: 'Career Services Apply Now',
+            })
+          }
+        />
+
+        {/* 8. Online Amity University Sample Certificate */}
+        <SampleCertificateSection
+          onApplyNow={() =>
+            handleOpenModal(undefined, 'apply', {
+              sourceType: 'landing_page',
+              formName: 'Sample Certificate Apply Now',
+            })
+          }
+        />
+
+        {/* 7. Our learners work at (Marquee) */}
+        <LearnersWorkAt />
+
+        {/* 8. Global Career Impact & Next-Gen Career Services */}
+        <GlobalCareerImpact
+          onOpenModal={() =>
+            handleOpenModal(undefined, 'apply', {
+              sourceType: 'landing_page',
+              formName: 'Career Services Apply Now',
+            })
+          }
+        />
+
+        {/* 9. Admission Process */}
+        <AdmissionProcess />
+
+        {/* 9. Blog & Career Insights */}
+        <BlogSection
+          onNavigate={navigate}
+          onApplyFromBlog={(course) =>
+            handleOpenModal(course, 'apply', {
+              sourceType: 'blog',
+              formName: 'Homepage Blog Section CTA',
+            })
+          }
+        />
+
+        {/* 10. Frequently Asked Questions */}
+        <FAQ />
+
+        {/* 11. Connect For Your Queries */}
+        <ConnectQueriesCTA
+          onEnquireNow={() =>
+            handleOpenModal(undefined, 'apply', {
+              sourceType: 'landing_page',
+              formName: 'Connect Queries CTA',
+            })
+          }
+        />
+      </main>
+
+      {/* 11. Footer + Sticky Mobile CTA + Floating WhatsApp */}
+      <Footer onOpenModal={handleOpenModal} />
+
+      {/* 12. Application / Counselling Modal */}
+      <ApplyModal
+        isOpen={modalOpen}
+        onClose={() => setModalOpen(false)}
+        defaultCourse={selectedCourse}
+        sourceEvent={sourceEvent}
+        blogContext={blogContext}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <AdminAuthProvider>
+      <AppShell />
+    </AdminAuthProvider>
+  );
+}

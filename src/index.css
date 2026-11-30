@@ -1,0 +1,200 @@
+@import "tailwindcss";
+
+:root {
+  --primary: #1a315b;
+  --primary-foreground: #cbe1f8;
+  --secondary: #feca21;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-family: 'Poppins', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  }
+
+  h2 {
+    font-weight: 700;
+    font-size: 1.375rem;
+    line-height: 1.3;
+    color: #0f172a;
+  }
+
+  @media (min-width: 64rem) {
+    h2 {
+      font-size: 1.5rem;
+    }
+  }
+
+  @media (min-width: 80rem) {
+    h2 {
+      font-size: 1.875rem;
+    }
+  }
+}
+
+.site-container {
+  width: 100%;
+  margin-inline: auto;
+  padding-inline: 1rem;
+}
+
+@media (min-width: 40rem) {
+  .site-container {
+    padding-inline: 1.5rem;
+  }
+}
+
+@media (min-width: 64rem) {
+  .site-container {
+    padding-inline: 2rem;
+  }
+}
+
+@media (min-width: 80rem) {
+  .site-container {
+    max-width: 1380px;
+    padding-inline: 4.5rem;
+  }
+}
+
+.btn-primary {
+  cursor: pointer;
+  background-color: var(--primary);
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: background-color 180ms ease, transform 150ms ease;
+}
+
+.btn-primary:hover {
+  background-color: #142647;
+}
+
+.btn-secondary {
+  cursor: pointer;
+  background-color: var(--secondary);
+  color: var(--primary);
+  font-size: 0.875rem;
+  font-weight: 600;
+  transition: filter 180ms ease, transform 150ms ease;
+}
+
+.btn-secondary:hover {
+  filter: brightness(0.95);
+}
+
+@keyframes scroll-marquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.marquee-track {
+  display: flex;
+  width: max-content;
+  animation: scroll-marquee 30s linear infinite;
+}
+
+.marquee-track:hover {
+  animation-play-state: paused;
+}
+
+/* CMS Editor Inline Lead Capture Form Preview (matches Screenshot 2) */
+.cms-lead-card {
+  position: relative;
+  overflow: hidden;
+  background-color: #0d1f3c;
+  border-radius: 1rem;
+  padding: 1.75rem 1.75rem 1.5rem;
+  margin: 1rem 0;
+  color: #ffffff;
+  user-select: none;
+}
+
+.cms-lead-glow {
+  position: absolute;
+  top: -3rem;
+  right: -2rem;
+  width: 11rem;
+  height: 11rem;
+  border-radius: 9999px;
+  background-color: rgba(76, 29, 149, 0.3);
+  pointer-events: none;
+}
+
+.cms-lead-inner {
+  position: relative;
+  z-index: 1;
+  max-width: 42rem;
+  margin-inline: auto;
+}
+
+.cms-lead-title {
+  margin: 0 0 0.4rem;
+  text-align: center;
+  font-size: 1.5rem;
+  line-height: 1.25;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.cms-lead-subtitle {
+  margin: 0 0 1.25rem;
+  text-align: center;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
+.cms-lead-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+@media (max-width: 640px) {
+  .cms-lead-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.cms-lead-field {
+  background-color: #ffffff;
+  color: #64748b;
+  border-radius: 0.625rem;
+  padding: 0.7rem 0.95rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.cms-lead-select-field {
+  color: #0f172a;
+}
+
+.cms-lead-btn {
+  background-color: #dc2626;
+  color: #ffffff;
+  border-radius: 0.625rem;
+  padding: 0.8rem 1rem;
+  text-align: center;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.cms-editor-surface {
+  cursor: text;
+}
+
+.cms-editor-surface:empty::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  pointer-events: none;
+  display: block;
+}
