@@ -740,6 +740,18 @@ async function requireBlogAdmin(req: AuthedRequest, res: Response, next: NextFun
   }
 }
 
+async function requireMasterAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+  return requireBlogAdmin(req, res, () => {
+    if (req.blogAdmin?.role !== 'master_admin') {
+      return res.status(403).json({
+        ok: false,
+        error: 'Only the Master Administrator can manage admin users.',
+      });
+    }
+    return next();
+  });
+}
+
 function enrichPostRow(row: BlogPostRow, store: CmsStoreData): EnrichedBlogPost {
   const extras = store.postExtras[row.id] || {};
   const category = extras.category_id
@@ -1419,90 +1431,28 @@ async function startServer() {
     });
   });
 
-  // Check whether initial administrator has already been registered
-  app.get('/api/blog-admin/status', async (_req: Request, res: Response) => {
+  // Public admin registration is permanently disabled — only Master Admin can create users
+  app.get('/api/blog-admin/status', (_req: Request, res: Response) => {
     const cfg = getSupabaseConfig();
-    let hasAdmin = true;
-    if (cfg.restUrl && cfg.secretKey) {
-      try {
-        const r = await fetch(`${cfg.restUrl}/blog_admins?select=user_id&limit=1`, {
-          headers: buildSupabaseHeaders(cfg.secretKey),
-        });
-        if (r.ok) {
-          const rows = (await r.json()) as Array<{ user_id: string }>;
-          hasAdmin = Array.isArray(rows) && rows.length > 0;
-        }
-      } catch {
-        hasAdmin = true;
-      }
-    }
     res.json({
       ok: true,
       mode: 'supabase_auth',
-      hasAdmin,
+      hasAdmin: true,
+      publicSignupEnabled: false,
       configured: Boolean(cfg.authUrl && (cfg.publishableKey || cfg.secretKey)),
       websiteId: WEBSITE_ID,
       websiteName: UNIVERSITY_NAME,
     });
   });
 
-  // Strictly one-time first-admin bootstrap (permanently locked once >=1 row exists in blog_admins)
-  app.post('/api/blog-admin/setup-first-admin', checkSameOrigin, authLimiter, async (req: Request, res: Response) => {
-    const cfg = getSupabaseConfig();
-    if (!cfg.restUrl || !cfg.authUrl || !cfg.secretKey) {
-      return res.status(503).json({ ok: false, error: 'Supabase configuration missing.' });
-    }
-
-    const existingCheck = await fetch(`${cfg.restUrl}/blog_admins?select=user_id&limit=1`, {
-      headers: buildSupabaseHeaders(cfg.secretKey),
+  app.post('/api/blog-admin/setup-first-admin', checkSameOrigin, authLimiter, (_req: Request, res: Response) => {
+    return res.status(403).json({
+      ok: false,
+      error: 'Public administrator registration is disabled. Only the Master Administrator can create users.',
     });
-    const existingRows = (await existingCheck.json()) as Array<{ user_id: string }>;
-    if (Array.isArray(existingRows) && existingRows.length > 0) {
-      return res.status(403).json({
-        ok: false,
-        error: 'Initial administrator is already configured. Public signup is disabled.',
-      });
-    }
-
-    if (!isPlainObject(req.body) || hasDangerousKeys(req.body)) {
-      return res.status(400).json({ ok: false, error: 'Invalid setup payload.' });
-    }
-    const email = sanitizeText(req.body.email, 160).toLowerCase();
-    const password = typeof req.body.password === 'string' ? req.body.password : '';
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) || password.length < 8) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Enter a valid email and a password of at least 8 characters.',
-      });
-    }
-
-    const createUserRes = await fetch(`${cfg.authUrl}/admin/users`, {
-      method: 'POST',
-      headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
-      body: JSON.stringify({ email, password, email_confirm: true }),
-    });
-    if (!createUserRes.ok) {
-      return res.status(400).json({ ok: false, error: 'Could not register first administrator.' });
-    }
-    const createdUser = (await createUserRes.json()) as { id?: string };
-    if (!createdUser.id) {
-      return res.status(502).json({ ok: false, error: 'Admin user creation returned invalid ID.' });
-    }
-
-    await fetch(`${cfg.restUrl}/blog_admins`, {
-      method: 'POST',
-      headers: buildSupabaseHeaders(cfg.secretKey),
-      body: JSON.stringify({
-        user_id: createdUser.id,
-        role: 'master_admin',
-        website_id: null,
-      }),
-    });
-
-    return res.status(201).json({ ok: true });
   });
 
-  // Password Reset via Supabase Auth Recovery Email
+  // Password Reset via Supabase Auth Recovery Email (restricted to existing blog_admins)
   app.post('/api/blog-admin/forgot-password', checkSameOrigin, authLimiter, async (req: Request, res: Response) => {
     if (!isPlainObject(req.body) || hasDangerousKeys(req.body)) {
       return res.status(400).json({ ok: false, error: 'Invalid request.' });
@@ -1514,15 +1464,47 @@ async function startServer() {
 
     const cfg = getSupabaseConfig();
     const authApiKey = cfg.publishableKey || cfg.secretKey;
-    if (cfg.authUrl && authApiKey) {
-      await fetch(`${cfg.authUrl}/recover`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          apikey: authApiKey,
-        },
-        body: JSON.stringify({ email }),
-      }).catch(() => undefined);
+    if (cfg.authUrl && cfg.restUrl && cfg.secretKey && authApiKey) {
+      try {
+        const usersRes = await fetch(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
+          headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
+        });
+        const adminsRes = await fetch(`${cfg.restUrl}/blog_admins?select=user_id,role,website_id`, {
+          headers: buildSupabaseHeaders(cfg.secretKey),
+        });
+        if (usersRes.ok && adminsRes.ok) {
+          const usersJson = (await usersRes.json()) as {
+            users?: Array<{ id?: string; email?: string }>;
+          };
+          const adminRows = (await adminsRes.json()) as Array<{
+            user_id: string;
+            role: string;
+            website_id: string | null;
+          }>;
+          const matchedUser = (usersJson.users || []).find(
+            (u) => (u.email || '').toLowerCase() === email
+          );
+          const isAuthorizedAdmin =
+            matchedUser?.id &&
+            adminRows.some(
+              (a) =>
+                a.user_id === matchedUser.id &&
+                (a.role === 'master_admin' || a.website_id === WEBSITE_ID)
+            );
+          if (isAuthorizedAdmin) {
+            await fetch(`${cfg.authUrl}/recover`, {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                apikey: authApiKey,
+              },
+              body: JSON.stringify({ email }),
+            }).catch(() => undefined);
+          }
+        }
+      } catch {
+        // Return generic response to prevent account enumeration
+      }
     }
 
     return res.json({
@@ -1616,6 +1598,259 @@ async function startServer() {
       },
     });
   });
+
+  // Master-Admin-Only User Management
+  app.get('/api/blog-admin/users', requireMasterAdmin, async (_req: AuthedRequest, res: Response) => {
+    const cfg = getSupabaseConfig();
+    if (!cfg.restUrl || !cfg.authUrl || !cfg.secretKey) {
+      return res.status(503).json({ ok: false, error: 'Supabase configuration missing.' });
+    }
+
+    try {
+      const [adminsRes, authUsersRes] = await Promise.all([
+        fetch(
+          `${cfg.restUrl}/blog_admins?select=user_id,role,website_id,created_at&order=created_at.asc`,
+          { headers: buildSupabaseHeaders(cfg.secretKey) }
+        ),
+        fetch(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
+          headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
+        }),
+      ]);
+
+      if (!adminsRes.ok || !authUsersRes.ok) {
+        return res.status(502).json({ ok: false, error: 'Could not load authorized users.' });
+      }
+
+      const adminRows = (await adminsRes.json()) as Array<{
+        user_id: string;
+        role: string;
+        website_id: string | null;
+        created_at?: string;
+      }>;
+      const authData = (await authUsersRes.json()) as {
+        users?: Array<{
+          id: string;
+          email?: string;
+          last_sign_in_at?: string | null;
+          created_at?: string;
+        }>;
+      };
+
+      const userMap = new Map(
+        (authData.users || []).map((u) => [u.id, u])
+      );
+
+      const scopedRows = adminRows
+        .filter((row) => row.role === 'master_admin' || row.website_id === WEBSITE_ID)
+        .map((row) => {
+          const authUser = userMap.get(row.user_id);
+          return {
+            user_id: row.user_id,
+            email: authUser?.email || 'Unknown user',
+            role: row.role,
+            website_id: row.website_id,
+            last_sign_in_at: authUser?.last_sign_in_at || null,
+            created_at: row.created_at || authUser?.created_at || null,
+          };
+        });
+
+      return res.json({ ok: true, users: scopedRows });
+    } catch {
+      return res.status(502).json({ ok: false, error: 'Could not reach Supabase Auth.' });
+    }
+  });
+
+  app.post(
+    '/api/blog-admin/users',
+    checkSameOrigin,
+    requireMasterAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      if (!isPlainObject(req.body) || hasDangerousKeys(req.body)) {
+        return res.status(400).json({ ok: false, error: 'Invalid user payload.' });
+      }
+
+      const email = sanitizeText(req.body.email, 160).toLowerCase();
+      const password = typeof req.body.password === 'string' ? req.body.password : '';
+      const rawRole = typeof req.body.role === 'string' ? req.body.role.trim() : 'website_admin';
+      const role = rawRole === 'editor' ? 'editor' : 'website_admin';
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+        return res.status(400).json({ ok: false, error: 'Please enter a valid email address.' });
+      }
+      if (password.length < 8 || password.length > 200) {
+        return res.status(400).json({
+          ok: false,
+          error: 'Password must be between 8 and 200 characters.',
+        });
+      }
+
+      const cfg = getSupabaseConfig();
+      if (!cfg.restUrl || !cfg.authUrl || !cfg.secretKey) {
+        return res.status(503).json({ ok: false, error: 'Supabase configuration missing.' });
+      }
+
+      try {
+        // Check if user already exists in Supabase Auth
+        const listRes = await fetch(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
+          headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
+        });
+        const listData = listRes.ok
+          ? ((await listRes.json()) as {
+              users?: Array<{ id: string; email?: string }>;
+            })
+          : { users: [] };
+        const existingAuthUser = (listData.users || []).find(
+          (u) => (u.email || '').toLowerCase() === email
+        );
+
+        let targetUserId = existingAuthUser?.id || '';
+
+        if (targetUserId) {
+          // Verify they don't already have admin access on this site or master_admin
+          const existingAdminRes = await fetch(
+            `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
+              targetUserId
+            )}&select=user_id,role,website_id`,
+            { headers: buildSupabaseHeaders(cfg.secretKey) }
+          );
+          if (existingAdminRes.ok) {
+            const rows = (await existingAdminRes.json()) as Array<{
+              user_id: string;
+              role: string;
+              website_id: string | null;
+            }>;
+            if (rows.some((r) => r.role === 'master_admin' || r.website_id === WEBSITE_ID)) {
+              return res.status(409).json({
+                ok: false,
+                error: 'This email is already an authorized admin user.',
+              });
+            }
+          }
+
+          // Update password & confirm email for existing Auth user
+          const updateRes = await fetch(
+            `${cfg.authUrl}/admin/users/${encodeURIComponent(targetUserId)}`,
+            {
+              method: 'PUT',
+              headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
+              body: JSON.stringify({ password, email_confirm: true }),
+            }
+          );
+          if (!updateRes.ok) {
+            return res.status(400).json({
+              ok: false,
+              error: 'Could not update credentials for existing user.',
+            });
+          }
+        } else {
+          const createRes = await fetch(`${cfg.authUrl}/admin/users`, {
+            method: 'POST',
+            headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
+            body: JSON.stringify({ email, password, email_confirm: true }),
+          });
+          if (!createRes.ok) {
+            const errJson = (await createRes.json().catch(() => ({}))) as {
+              msg?: string;
+              message?: string;
+            };
+            const detail = sanitizeText(errJson.msg || errJson.message || '', 140);
+            return res.status(400).json({
+              ok: false,
+              error: detail || 'Could not create user in Supabase Auth.',
+            });
+          }
+          const created = (await createRes.json()) as { id?: string };
+          if (!created.id) {
+            return res.status(502).json({ ok: false, error: 'Invalid user ID returned.' });
+          }
+          targetUserId = created.id;
+        }
+
+        const insertAdminRes = await fetch(`${cfg.restUrl}/blog_admins`, {
+          method: 'POST',
+          headers: buildSupabaseHeaders(cfg.secretKey),
+          body: JSON.stringify({
+            user_id: targetUserId,
+            role,
+            website_id: WEBSITE_ID,
+          }),
+        });
+        if (!insertAdminRes.ok) {
+          return res.status(502).json({
+            ok: false,
+            error: 'User created in Auth, but could not assign admin permissions.',
+          });
+        }
+
+        return res.status(201).json({
+          ok: true,
+          user: {
+            user_id: targetUserId,
+            email,
+            role,
+            website_id: WEBSITE_ID,
+          },
+        });
+      } catch {
+        return res.status(502).json({ ok: false, error: 'Failed to create user.' });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/blog-admin/users/:userId',
+    checkSameOrigin,
+    requireMasterAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      const userId = String(req.params.userId || '').trim();
+      if (!isUuid(userId)) {
+        return res.status(400).json({ ok: false, error: 'Invalid user ID.' });
+      }
+      if (userId === req.blogAdmin!.id) {
+        return res.status(400).json({
+          ok: false,
+          error: 'You cannot remove your own Master Administrator access.',
+        });
+      }
+
+      const cfg = getSupabaseConfig();
+      if (!cfg.restUrl || !cfg.secretKey) {
+        return res.status(503).json({ ok: false, error: 'Supabase configuration missing.' });
+      }
+
+      const checkRes = await fetch(
+        `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
+          userId
+        )}&select=user_id,role,website_id`,
+        { headers: buildSupabaseHeaders(cfg.secretKey) }
+      );
+      if (checkRes.ok) {
+        const rows = (await checkRes.json()) as Array<{ role: string; website_id: string | null }>;
+        if (rows.some((r) => r.role === 'master_admin')) {
+          return res.status(403).json({
+            ok: false,
+            error: 'Master Administrator accounts cannot be removed here.',
+          });
+        }
+      }
+
+      const delRes = await fetch(
+        `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
+          userId
+        )}&website_id=eq.${encodeURIComponent(WEBSITE_ID)}`,
+        {
+          method: 'DELETE',
+          headers: buildSupabaseHeaders(cfg.secretKey),
+        }
+      );
+
+      if (!delRes.ok) {
+        return res.status(502).json({ ok: false, error: 'Could not revoke admin access.' });
+      }
+
+      return res.json({ ok: true });
+    }
+  );
 
   // Public CMS config (Categories & Global CTA settings only — zero secrets/PII)
   app.get('/api/cms/public-config', async (_req: Request, res: Response) => {

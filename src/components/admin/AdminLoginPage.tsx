@@ -14,8 +14,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  const [hasAdmin, setHasAdmin] = useState<boolean>(true);
-  const [setupMode, setSetupMode] = useState(false);
   const [forgotMode, setForgotMode] = useState(false);
   const [resetEmail, setResetEmail] = useState('');
   const [resetMessage, setResetMessage] = useState('');
@@ -29,15 +27,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
     }
     robots.content = 'noindex, nofollow';
     document.title = `Admin Login | ${UNIVERSITY_BRAND.universityName} CMS`;
-
-    fetch('/api/blog-admin/status', { cache: 'no-store' })
-      .then((r) => r.json())
-      .then((data: { hasAdmin?: boolean }) => {
-        if (typeof data.hasAdmin === 'boolean') {
-          setHasAdmin(data.hasAdmin);
-        }
-      })
-      .catch(() => undefined);
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -55,41 +44,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
       return;
     }
     onNavigate('/admin/');
-  };
-
-  const handleFirstAdminSetup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    if (!email.trim() || password.length < 8) {
-      setError('Enter an administrator email and a password of at least 8 characters.');
-      return;
-    }
-    setLoading(true);
-    try {
-      const res = await fetch('/api/blog-admin/setup-first-admin', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password }),
-      });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        setError(data.error || 'First-admin registration is locked.');
-        setLoading(false);
-        return;
-      }
-      const signIn = await login(email, password);
-      if (signIn.ok) {
-        onNavigate('/admin/');
-      } else {
-        setSetupMode(false);
-        setHasAdmin(true);
-        setResetMessage('First administrator registered. Please sign in now.');
-      }
-    } catch {
-      setError('Could not complete initial administrator setup.');
-    } finally {
-      setLoading(false);
-    }
   };
 
   const handleForgotSubmit = async (e: React.FormEvent) => {
@@ -148,15 +102,13 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
             <h1 className="text-xl font-bold">
               {forgotMode
                 ? 'Reset Admin Password'
-                : setupMode && !hasAdmin
-                ? 'Initial Administrator Setup'
                 : `${UNIVERSITY_BRAND.shortName} CMS Admin Sign In`}
             </h1>
           </div>
           <p className="text-xs sm:text-sm text-slate-600">
             {forgotMode
-              ? 'Enter your verified Supabase Auth admin email to receive a password recovery link.'
-              : `Protected portal for ${UNIVERSITY_BRAND.universityName} blogs, SEO, and student leads.`}
+              ? 'Enter your authorized administrator email to receive a password recovery link.'
+              : `Restricted portal for ${UNIVERSITY_BRAND.universityName} blogs, SEO, and student leads.`}
           </p>
         </div>
 
@@ -202,41 +154,6 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
               className="w-full text-xs font-semibold text-[#13294b] hover:underline cursor-pointer"
             >
               Return to Sign In
-            </button>
-          </form>
-        ) : setupMode && !hasAdmin ? (
-          <form onSubmit={handleFirstAdminSetup} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                First Administrator Email
-              </label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#13294b]"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Password (min 8 chars)
-              </label>
-              <input
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full border border-gray-300 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#13294b]"
-              />
-            </div>
-            {error && <p className="text-xs text-red-600 font-medium">{error}</p>}
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full py-2.5 rounded-lg bg-[#13294b] text-white font-semibold text-sm cursor-pointer disabled:opacity-60"
-            >
-              {loading ? 'Creating Admin...' : 'Claim Initial Admin Account'}
             </button>
           </form>
         ) : (
@@ -301,23 +218,10 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
             </button>
 
             <div className="pt-2 border-t border-gray-100 flex items-center justify-between text-[11px] text-slate-500">
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                <span>
-                  {hasAdmin
-                    ? 'Admin registration locked (Master Admin verified)'
-                    : 'No admin registered yet'}
-                </span>
+                <span>Public signup disabled · Authorized admins only</span>
               </span>
-              {!hasAdmin && (
-                <button
-                  type="button"
-                  onClick={() => setSetupMode(true)}
-                  className="text-[#13294b] font-semibold hover:underline cursor-pointer"
-                >
-                  Setup First Admin
-                </button>
-              )}
             </div>
           </form>
         )}

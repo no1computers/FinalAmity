@@ -10,6 +10,7 @@ import { AdminAuthorsPage } from './AdminAuthorsPage';
 import { AdminMediaPage } from './AdminMediaPage';
 import { AdminLeadsPage } from './AdminLeadsPage';
 import { AdminSettingsPage } from './AdminSettingsPage';
+import { AdminUsersPage } from './AdminUsersPage';
 
 interface AdminRouterProps {
   pathname: string;
@@ -67,6 +68,10 @@ export const AdminRouter: React.FC<AdminRouterProps> = ({ pathname, onNavigate }
     pageTitle = 'Student Leads';
     breadcrumb = 'Admin / Leads (Supabase)';
     view = <AdminLeadsPage />;
+  } else if (cleanPath === '/admin/users') {
+    pageTitle = 'Admin Users';
+    breadcrumb = 'Admin / Users';
+    view = <AdminUsersPage />;
   } else if (cleanPath === '/admin/settings') {
     pageTitle = 'CMS & CTA Settings';
     breadcrumb = 'Admin / Settings';

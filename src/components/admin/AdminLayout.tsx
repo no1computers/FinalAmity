@@ -14,6 +14,7 @@ import {
   X,
   Eye,
   Plus,
+  UserCog,
 } from 'lucide-react';
 import { UNIVERSITY_BRAND } from '../../utils/universityConfig';
 import { useAdminAuth } from './AdminAuthContext';
@@ -54,6 +55,9 @@ export const AdminLayout: React.FC<AdminLayoutProps> = ({
     { label: 'Authors', path: '/admin/authors', icon: Users, exact: true },
     { label: 'Media Library', path: '/admin/media', icon: ImageIcon, exact: true },
     { label: 'Leads', path: '/admin/leads', icon: Inbox, exact: true },
+    ...(user?.role === 'master_admin'
+      ? [{ label: 'Admin Users', path: '/admin/users', icon: UserCog, exact: true }]
+      : []),
     { label: 'Settings', path: '/admin/settings', icon: Settings, exact: true },
   ];
 
