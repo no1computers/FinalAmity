@@ -20,9 +20,13 @@ import { AdminAuthProvider } from './components/admin/AdminAuthContext';
 import { AdminRouter } from './components/admin/AdminRouter';
 
 function AppShell() {
-  const [pathname, setPathname] = useState(() =>
-    typeof window !== 'undefined' ? window.location.pathname : '/'
-  );
+  const [pathname, setPathname] = useState(() => {
+    if (typeof window === 'undefined') return '/';
+    if (window.location.hash.includes('type=recovery') && window.location.hash.includes('access_token=')) {
+      return '/admin/login';
+    }
+    return window.location.pathname;
+  });
   const [modalOpen, setModalOpen] = useState(false);
   const [selectedCourse, setSelectedCourse] = useState('');
   const [sourceEvent, setSourceEvent] = useState<'apply' | 'whatsappModal'>('apply');
@@ -39,6 +43,14 @@ function AppShell() {
   }, []);
 
   useEffect(() => {
+    if (
+      window.location.hash.includes('type=recovery') &&
+      window.location.hash.includes('access_token=') &&
+      window.location.pathname !== '/admin/login'
+    ) {
+      window.history.replaceState(null, '', `/admin/login${window.location.hash}`);
+      setPathname('/admin/login');
+    }
     const onPop = () => setPathname(window.location.pathname);
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);

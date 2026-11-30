@@ -18,6 +18,10 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
   const [resetEmail, setResetEmail] = useState('');
   const [resetMessage, setResetMessage] = useState('');
 
+  const [recoveryToken, setRecoveryToken] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+
   useEffect(() => {
     let robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
     if (!robots) {
@@ -27,6 +31,17 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
     }
     robots.content = 'noindex, nofollow';
     document.title = `Admin Login | ${UNIVERSITY_BRAND.universityName} CMS`;
+
+    const rawHash = window.location.hash.replace(/^#/, '');
+    if (rawHash) {
+      const params = new URLSearchParams(rawHash);
+      const token = params.get('access_token');
+      const type = params.get('type');
+      if (token && type === 'recovery') {
+        setRecoveryToken(token);
+        window.history.replaceState(null, '', window.location.pathname);
+      }
+    }
   }, []);
 
   const handleLogin = async (e: React.FormEvent) => {
@@ -76,6 +91,41 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
     }
   };
 
+  const handleCompleteRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setResetMessage('');
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await fetch('/api/blog-admin/reset-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accessToken: recoveryToken, newPassword }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !data.ok) {
+        setError(data.error || 'Could not update password. Recovery link may have expired.');
+      } else {
+        setRecoveryToken('');
+        setNewPassword('');
+        setConfirmPassword('');
+        setResetMessage('Password updated successfully! You can sign in now.');
+      }
+    } catch {
+      setError('Network error while resetting password.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-center items-center p-4">
       <div className="w-full max-w-md bg-white border border-gray-200 rounded-2xl p-6 sm:p-8 shadow-sm space-y-6">
@@ -100,19 +150,66 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
           <div className="flex items-center gap-2 text-[#13294b]">
             <Lock className="w-5 h-5" aria-hidden="true" />
             <h1 className="text-xl font-bold">
-              {forgotMode
+              {recoveryToken
+                ? 'Set New Admin Password'
+                : forgotMode
                 ? 'Reset Admin Password'
                 : `${UNIVERSITY_BRAND.shortName} CMS Admin Sign In`}
             </h1>
           </div>
           <p className="text-xs sm:text-sm text-slate-600">
-            {forgotMode
+            {recoveryToken
+              ? 'Choose a new strong password for your authorized Master Admin account.'
+              : forgotMode
               ? 'Enter your authorized administrator email to receive a password recovery link.'
               : `Restricted portal for ${UNIVERSITY_BRAND.universityName} blogs, SEO, and student leads.`}
           </p>
         </div>
 
-        {forgotMode ? (
+        {recoveryToken ? (
+          <form onSubmit={handleCompleteRecovery} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                New Password (min 8 chars)
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="Enter new password"
+                className="w-full border border-gray-300 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#13294b]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Confirm New Password
+              </label>
+              <input
+                type="password"
+                required
+                minLength={8}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                placeholder="Re-enter new password"
+                className="w-full border border-gray-300 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:border-[#13294b]"
+              />
+            </div>
+
+            {error && <p className="text-xs text-red-600 font-medium">{error}</p>}
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-2.5 rounded-lg bg-[#13294b] hover:bg-[#1a315b] text-white font-semibold text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+              <span>Save New Password</span>
+            </button>
+          </form>
+        ) : forgotMode ? (
           <form onSubmit={handleForgotSubmit} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">

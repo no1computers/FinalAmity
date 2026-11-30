@@ -7,6 +7,8 @@ import {
   AlertCircle,
   CheckCircle2,
   Lock,
+  MailCheck,
+  Clock,
 } from 'lucide-react';
 import { useAdminAuth } from './AdminAuthContext';
 
@@ -19,16 +21,30 @@ interface ManagedAdminUser {
   created_at: string | null;
 }
 
+interface PendingApprovalItem {
+  id: string;
+  email: string;
+  role: 'website_admin' | 'editor';
+  website_id: string;
+  requested_by_email: string;
+  email_sent: boolean;
+  expires_at: string;
+  created_at: string;
+}
+
 export const AdminUsersPage: React.FC = () => {
   const { authFetch, user } = useAdminAuth();
   const [users, setUsers] = useState<ManagedAdminUser[]>([]);
+  const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [newEmail, setNewEmail] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [newRole, setNewRole] = useState<'website_admin' | 'editor'>('website_admin');
+  const [requireEmailApproval, setRequireEmailApproval] = useState(true);
   const [creating, setCreating] = useState(false);
 
+  const [processingApprovalId, setProcessingApprovalId] = useState<string | null>(null);
   const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
@@ -36,16 +52,29 @@ export const AdminUsersPage: React.FC = () => {
   const loadUsers = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/api/blog-admin/users');
-      const data = (await res.json()) as {
+      const [usersRes, pendingRes] = await Promise.all([
+        authFetch('/api/blog-admin/users'),
+        authFetch('/api/blog-admin/pending-approvals'),
+      ]);
+      const data = (await usersRes.json()) as {
         ok?: boolean;
         users?: ManagedAdminUser[];
         error?: string;
       };
-      if (res.ok && data.ok && Array.isArray(data.users)) {
+      if (usersRes.ok && data.ok && Array.isArray(data.users)) {
         setUsers(data.users);
       } else {
         setFeedback({ type: 'err', msg: data.error || 'Could not load authorized users.' });
+      }
+
+      if (pendingRes.ok) {
+        const pendingData = (await pendingRes.json()) as {
+          ok?: boolean;
+          approvals?: PendingApprovalItem[];
+        };
+        if (pendingData.ok && Array.isArray(pendingData.approvals)) {
+          setPendingApprovals(pendingData.approvals);
+        }
       }
     } catch {
       setFeedback({ type: 'err', msg: 'Failed to reach server while loading users.' });
@@ -78,11 +107,29 @@ export const AdminUsersPage: React.FC = () => {
           email: newEmail.trim(),
           password: newPassword,
           role: newRole,
+          requireEmailApproval,
         }),
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        pending?: boolean;
+        emailSent?: boolean;
+        masterEmail?: string;
+        error?: string;
+      };
       if (!res.ok || !data.ok) {
         setFeedback({ type: 'err', msg: data.error || 'Could not create user.' });
+      } else if (data.pending) {
+        setFeedback({
+          type: 'ok',
+          msg: data.emailSent
+            ? `Approval notification sent to ${data.masterEmail}. Click "Allow & Create Admin" in your email (or approve below) to activate ${newEmail.trim()}.`
+            : `Pending approval created for ${newEmail.trim()}. Email provider (RESEND_API_KEY) is not configured yet—click "Allow & Create" in Pending Approvals below to activate.`,
+        });
+        setNewEmail('');
+        setNewPassword('');
+        setNewRole('website_admin');
+        await loadUsers();
       } else {
         setFeedback({
           type: 'ok',
@@ -97,6 +144,35 @@ export const AdminUsersPage: React.FC = () => {
       setFeedback({ type: 'err', msg: 'Network error while creating user.' });
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handlePendingDecision = async (id: string, decision: 'allow' | 'deny') => {
+    setProcessingApprovalId(id);
+    setFeedback(null);
+    try {
+      const res = await authFetch(`/api/blog-admin/pending-approvals/${encodeURIComponent(id)}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision }),
+      });
+      const data = (await res.json()) as { ok?: boolean; status?: string; error?: string };
+      if (!res.ok || !data.ok) {
+        setFeedback({ type: 'err', msg: data.error || 'Could not process approval.' });
+      } else {
+        setFeedback({
+          type: 'ok',
+          msg:
+            decision === 'allow'
+              ? 'User approved and activated successfully.'
+              : 'Pending user request rejected and removed.',
+        });
+        await loadUsers();
+      }
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while processing approval.' });
+    } finally {
+      setProcessingApprovalId(null);
     }
   };
 
@@ -148,7 +224,7 @@ export const AdminUsersPage: React.FC = () => {
               <span>Create Authorized Admin User</span>
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Public registration is permanently disabled. Only you (Master Admin) can create or remove accounts.
+              Public registration is permanently disabled. Only you (Master Admin) can approve and create accounts.
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-md">
@@ -202,6 +278,24 @@ export const AdminUsersPage: React.FC = () => {
           </div>
         </div>
 
+        <div className="flex items-start gap-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
+          <input
+            id="require-email-approval"
+            type="checkbox"
+            checked={requireEmailApproval}
+            onChange={(e) => setRequireEmailApproval(e.target.checked)}
+            className="w-4 h-4 mt-0.5 accent-[#13294b] cursor-pointer"
+          />
+          <label htmlFor="require-email-approval" className="text-xs text-slate-700 cursor-pointer">
+            <span className="font-semibold text-[#13294b]">
+              Require Master Admin Email Approval before activation
+            </span>
+            <span className="block text-slate-500 mt-0.5">
+              When checked, a confirmation request is sent to your Master Admin email ({user.email}) and held in Pending Approvals until you allow it.
+            </span>
+          </label>
+        </div>
+
         {feedback && (
           <div
             className={`p-3 rounded-lg text-xs flex items-center gap-2 ${
@@ -224,10 +318,74 @@ export const AdminUsersPage: React.FC = () => {
           disabled={creating}
           className="px-5 py-2.5 rounded-lg bg-[#13294b] hover:bg-[#1a315b] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
         >
-          {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-          <span>{creating ? 'Creating User...' : 'Create Admin User'}</span>
+          {creating ? (
+            <Loader2 className="w-4 h-4 animate-spin" />
+          ) : requireEmailApproval ? (
+            <MailCheck className="w-4 h-4" />
+          ) : (
+            <UserPlus className="w-4 h-4" />
+          )}
+          <span>
+            {creating
+              ? 'Submitting...'
+              : requireEmailApproval
+              ? 'Send Approval Notification'
+              : 'Create Admin User Now'}
+          </span>
         </button>
       </form>
+
+      {/* Pending Email Approvals Queue */}
+      {pendingApprovals.length > 0 && (
+        <div className="bg-amber-50/70 border border-amber-200 rounded-xl overflow-hidden">
+          <div className="px-6 py-3.5 border-b border-amber-200 flex items-center justify-between">
+            <h3 className="text-sm font-bold text-amber-900 flex items-center gap-2">
+              <Clock className="w-4 h-4" />
+              <span>Pending Admin Approvals ({pendingApprovals.length})</span>
+            </h3>
+            <span className="text-xs text-amber-800">
+              Account stays inactive until you click Allow
+            </span>
+          </div>
+          <div className="divide-y divide-amber-200/70">
+            {pendingApprovals.map((item) => (
+              <div
+                key={item.id}
+                className="px-6 py-3.5 flex flex-wrap items-center justify-between gap-3 bg-white/70"
+              >
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold text-slate-900">
+                    {item.email}{' '}
+                    <span className="text-xs font-medium text-slate-500">({item.role})</span>
+                  </p>
+                  <p className="text-xs text-slate-500">
+                    {item.email_sent ? 'Approval email sent' : 'Awaiting Master Admin approval'} ·
+                    Expires {new Date(item.expires_at).toLocaleTimeString()}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={processingApprovalId === item.id}
+                    onClick={() => handlePendingDecision(item.id, 'allow')}
+                    className="px-3 py-1.5 rounded-lg bg-[#13294b] hover:bg-[#1a315b] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {processingApprovalId === item.id ? 'Processing...' : 'Allow & Create'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={processingApprovalId === item.id}
+                    onClick={() => handlePendingDecision(item.id, 'deny')}
+                    className="px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Authorized Users Table */}
       <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">

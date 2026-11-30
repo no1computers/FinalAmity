@@ -139,12 +139,26 @@ interface CmsSettings {
   updated_at: string;
 }
 
+interface PendingAdminApproval {
+  id: string;
+  email: string;
+  role: 'website_admin' | 'editor';
+  website_id: string;
+  encrypted_password: string;
+  requested_by_email: string;
+  token_hash: string;
+  expires_at: string;
+  created_at: string;
+  email_sent: boolean;
+}
+
 interface CmsStoreData {
   categories: CmsCategory[];
   authors: CmsAuthor[];
   media: Record<string, CmsMediaMeta>;
   postExtras: Record<string, PostExtras>;
   slugRedirects: Record<string, string>;
+  pendingAdminApprovals: PendingAdminApproval[];
   settings: CmsSettings;
 }
 
@@ -227,9 +241,55 @@ const ALLOWED_SOURCE_TYPES = new Set<LeadSourceType>([
 const ALLOWED_CRM_STATUSES = new Set(['pending', 'contacted', 'qualified', 'enrolled', 'closed']);
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+const ephemeralApprovalSecret = crypto.randomBytes(32);
 let cmsWriteQueue: Promise<void> = Promise.resolve();
 let cachedLeadsColumns: { cols: Set<string>; fetchedAt: number } | null = null;
 let cachedPostColumns: { cols: Set<string>; fetchedAt: number } | null = null;
+
+function getPendingApprovalAesKey(): Buffer {
+  const secretSource =
+    process.env.ADMIN_APPROVAL_SECRET?.trim() || process.env.SUPABASE_API_KEY?.trim() || '';
+  if (!secretSource) return ephemeralApprovalSecret;
+  return crypto.createHash('sha256').update(`amity-admin-approval:${secretSource}`).digest();
+}
+
+function encryptPendingPassword(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getPendingApprovalAesKey(), iv);
+  const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString('hex')}.${tag.toString('hex')}.${encrypted.toString('hex')}`;
+}
+
+function decryptPendingPassword(payload: string): string | null {
+  try {
+    const parts = payload.split('.');
+    if (parts.length !== 3) return null;
+    const [ivHex, tagHex, encHex] = parts;
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      getPendingApprovalAesKey(),
+      Buffer.from(ivHex, 'hex')
+    );
+    decipher.setAuthTag(Buffer.from(tagHex, 'hex'));
+    const decrypted = Buffer.concat([
+      decipher.update(Buffer.from(encHex, 'hex')),
+      decipher.final(),
+    ]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+function hashApprovalToken(token: string): string {
+  return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function timingSafeHexEquals(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+}
 
 function getSupabaseConfig() {
   const restUrlRaw = process.env.SUPABASE_API_URL?.trim() || '';
@@ -502,6 +562,7 @@ function createDefaultCmsStore(): CmsStoreData {
     media: {},
     postExtras: {},
     slugRedirects: {},
+    pendingAdminApprovals: [],
     settings: {
       website_id: WEBSITE_ID,
       default_cta_enabled: true,
@@ -572,6 +633,11 @@ async function readCmsStore(): Promise<CmsStoreData> {
         parsed.slugRedirects && typeof parsed.slugRedirects === 'object'
           ? parsed.slugRedirects
           : {},
+      pendingAdminApprovals: Array.isArray(parsed.pendingAdminApprovals)
+        ? parsed.pendingAdminApprovals.filter(
+            (item) => item && Date.parse(item.expires_at) > Date.now()
+          )
+        : [],
       settings: parsed.settings
         ? { ...defaults.settings, ...parsed.settings, website_id: WEBSITE_ID }
         : defaults.settings,
@@ -1492,13 +1558,18 @@ async function startServer() {
                 (a.role === 'master_admin' || a.website_id === WEBSITE_ID)
             );
           if (isAuthorizedAdmin) {
+            const origin = resolveOrigin(req);
+            const recoverPayload: Record<string, string> = { email };
+            if (origin) {
+              recoverPayload.redirect_to = `${origin}/admin/login`;
+            }
             await fetch(`${cfg.authUrl}/recover`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
                 apikey: authApiKey,
               },
-              body: JSON.stringify({ email }),
+              body: JSON.stringify(recoverPayload),
             }).catch(() => undefined);
           }
         }
@@ -1512,6 +1583,50 @@ async function startServer() {
       message:
         'If this email is registered as an administrator, a password recovery email has been sent.',
     });
+  });
+
+  // Complete password reset using Supabase recovery access_token
+  app.post('/api/blog-admin/reset-password', checkSameOrigin, authLimiter, async (req: Request, res: Response) => {
+    if (!isPlainObject(req.body) || hasDangerousKeys(req.body)) {
+      return res.status(400).json({ ok: false, error: 'Invalid reset payload.' });
+    }
+    const accessToken = typeof req.body.accessToken === 'string' ? req.body.accessToken.trim() : '';
+    const newPassword = typeof req.body.newPassword === 'string' ? req.body.newPassword : '';
+    if (!accessToken || newPassword.length < 8 || newPassword.length > 200) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Provide a valid recovery token and a password of 8 to 200 characters.',
+      });
+    }
+
+    const cfg = getSupabaseConfig();
+    if (!cfg.authUrl || !cfg.secretKey) {
+      return res.status(503).json({ ok: false, error: 'Supabase configuration missing.' });
+    }
+
+    try {
+      const admin = await verifyMasterOrWebsiteAdmin(accessToken);
+      if (!admin) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Invalid or expired recovery session for an authorized admin.',
+        });
+      }
+
+      const updateRes = await fetch(`${cfg.authUrl}/admin/users/${encodeURIComponent(admin.id)}`, {
+        method: 'PUT',
+        headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
+        body: JSON.stringify({ password: newPassword, email_confirm: true }),
+      });
+
+      if (!updateRes.ok) {
+        return res.status(400).json({ ok: false, error: 'Could not update password.' });
+      }
+
+      return res.json({ ok: true });
+    } catch {
+      return res.status(502).json({ ok: false, error: 'Could not complete password reset.' });
+    }
   });
 
   app.post('/api/blog-admin/login', checkSameOrigin, authLimiter, async (req: Request, res: Response) => {
@@ -1660,6 +1775,363 @@ async function startServer() {
     }
   });
 
+  async function provisionApprovedAdminUser(params: {
+    email: string;
+    password: string;
+    role: 'website_admin' | 'editor';
+  }): Promise<{ ok: true; user: { user_id: string; email: string; role: string; website_id: string } } | { ok: false; status: number; error: string }> {
+    const cfg = getSupabaseConfig();
+    if (!cfg.restUrl || !cfg.authUrl || !cfg.secretKey) {
+      return { ok: false, status: 503, error: 'Supabase configuration missing.' };
+    }
+
+    const listRes = await fetch(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
+      headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
+    });
+    const listData = listRes.ok
+      ? ((await listRes.json()) as { users?: Array<{ id: string; email?: string }> })
+      : { users: [] };
+    const existingAuthUser = (listData.users || []).find(
+      (u) => (u.email || '').toLowerCase() === params.email
+    );
+
+    let targetUserId = existingAuthUser?.id || '';
+
+    if (targetUserId) {
+      const existingAdminRes = await fetch(
+        `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
+          targetUserId
+        )}&select=user_id,role,website_id`,
+        { headers: buildSupabaseHeaders(cfg.secretKey) }
+      );
+      if (existingAdminRes.ok) {
+        const rows = (await existingAdminRes.json()) as Array<{
+          user_id: string;
+          role: string;
+          website_id: string | null;
+        }>;
+        if (rows.some((r) => r.role === 'master_admin' || r.website_id === WEBSITE_ID)) {
+          return {
+            ok: false,
+            status: 409,
+            error: 'This email is already an authorized admin user.',
+          };
+        }
+        if (rows.length === 0) {
+          const updateRes = await fetch(
+            `${cfg.authUrl}/admin/users/${encodeURIComponent(targetUserId)}`,
+            {
+              method: 'PUT',
+              headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
+              body: JSON.stringify({ password: params.password, email_confirm: true }),
+            }
+          );
+          if (!updateRes.ok) {
+            return {
+              ok: false,
+              status: 400,
+              error: 'Could not update credentials for existing user.',
+            };
+          }
+        }
+      }
+    } else {
+      const createRes = await fetch(`${cfg.authUrl}/admin/users`, {
+        method: 'POST',
+        headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
+        body: JSON.stringify({
+          email: params.email,
+          password: params.password,
+          email_confirm: true,
+        }),
+      });
+      if (!createRes.ok) {
+        const errJson = (await createRes.json().catch(() => ({}))) as {
+          msg?: string;
+          message?: string;
+        };
+        const detail = sanitizeText(errJson.msg || errJson.message || '', 140);
+        return {
+          ok: false,
+          status: 400,
+          error: detail || 'Could not create user in Supabase Auth.',
+        };
+      }
+      const created = (await createRes.json()) as { id?: string };
+      if (!created.id) {
+        return { ok: false, status: 502, error: 'Invalid user ID returned.' };
+      }
+      targetUserId = created.id;
+    }
+
+    const insertAdminRes = await fetch(`${cfg.restUrl}/blog_admins`, {
+      method: 'POST',
+      headers: buildSupabaseHeaders(cfg.secretKey),
+      body: JSON.stringify({
+        user_id: targetUserId,
+        role: params.role,
+        website_id: WEBSITE_ID,
+      }),
+    });
+    if (!insertAdminRes.ok) {
+      return {
+        ok: false,
+        status: 502,
+        error: 'User created in Auth, but could not assign admin permissions.',
+      };
+    }
+
+    return {
+      ok: true,
+      user: {
+        user_id: targetUserId,
+        email: params.email,
+        role: params.role,
+        website_id: WEBSITE_ID,
+      },
+    };
+  }
+
+  async function resolveMasterNotificationEmail(fallbackEmail: string): Promise<string> {
+    const configured = sanitizeText(process.env.MASTER_ADMIN_EMAIL || '', 160).toLowerCase();
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(configured)) {
+      return configured;
+    }
+    return fallbackEmail;
+  }
+
+  async function sendMasterApprovalNotificationEmail(params: {
+    toEmail: string;
+    requestedEmail: string;
+    requestedRole: string;
+    requestedByEmail: string;
+    allowUrl: string;
+    denyUrl: string;
+  }): Promise<{ sent: boolean; reason?: string }> {
+    const resendKey = process.env.RESEND_API_KEY?.trim() || '';
+    if (!resendKey) {
+      return { sent: false, reason: 'RESEND_API_KEY not configured' };
+    }
+    const fromEmail =
+      process.env.RESEND_FROM_EMAIL?.trim() || `${UNIVERSITY_NAME} Security <onboarding@resend.dev>`;
+
+    const htmlBody = `
+      <div style="font-family:Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">
+        <h2 style="color:#13294b;margin:0 0 12px;">Admin Account Approval Required</h2>
+        <p style="color:#334155;font-size:14px;line-height:1.5;">
+          A request was submitted to grant admin portal access on <strong>${escapeHtml(UNIVERSITY_NAME)}</strong>:
+        </p>
+        <ul style="color:#1e293b;font-size:14px;line-height:1.7;background:#f8fafc;padding:14px 20px;border-radius:8px;list-style:none;">
+          <li><strong>New User Email:</strong> ${escapeHtml(params.requestedEmail)}</li>
+          <li><strong>Role:</strong> ${escapeHtml(params.requestedRole)}</li>
+          <li><strong>Requested By:</strong> ${escapeHtml(params.requestedByEmail)}</li>
+        </ul>
+        <p style="color:#475569;font-size:13px;">The account will NOT be created until you click <strong>Allow &amp; Create Admin</strong> below (expires in 30 minutes):</p>
+        <div style="margin:20px 0;">
+          <a href="${escapeHtml(params.allowUrl)}" style="display:inline-block;background:#13294b;color:#ffffff;text-decoration:none;padding:11px 20px;border-radius:8px;font-weight:bold;font-size:14px;margin-right:10px;">Allow &amp; Create Admin</a>
+          <a href="${escapeHtml(params.denyUrl)}" style="display:inline-block;background:#fee2e2;color:#b91c1c;text-decoration:none;padding:11px 18px;border-radius:8px;font-weight:bold;font-size:14px;">Reject Request</a>
+        </div>
+      </div>
+    `;
+
+    try {
+      const emailRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${resendKey}`,
+        },
+        body: JSON.stringify({
+          from: fromEmail,
+          to: [params.toEmail],
+          subject: `Approve New Admin User: ${params.requestedEmail} (${UNIVERSITY_NAME})`,
+          html: htmlBody,
+        }),
+      });
+      if (!emailRes.ok) {
+        return { sent: false, reason: 'Email provider rejected request' };
+      }
+      return { sent: true };
+    } catch {
+      return { sent: false, reason: 'Failed to reach email service' };
+    }
+  }
+
+  app.get('/api/blog-admin/pending-approvals', requireMasterAdmin, async (_req: AuthedRequest, res: Response) => {
+    const store = await readCmsStore();
+    const list = (store.pendingAdminApprovals || [])
+      .filter((item) => Date.parse(item.expires_at) > Date.now())
+      .map((item) => ({
+        id: item.id,
+        email: item.email,
+        role: item.role,
+        website_id: item.website_id,
+        requested_by_email: item.requested_by_email,
+        email_sent: item.email_sent,
+        expires_at: item.expires_at,
+        created_at: item.created_at,
+      }));
+    return res.json({ ok: true, approvals: list });
+  });
+
+  app.post(
+    '/api/blog-admin/pending-approvals/:id/decision',
+    checkSameOrigin,
+    requireMasterAdmin,
+    async (req: AuthedRequest, res: Response) => {
+      const id = sanitizeText(req.params.id, 64);
+      const decision = req.body?.decision === 'deny' ? 'deny' : 'allow';
+      if (!id) {
+        return res.status(400).json({ ok: false, error: 'Invalid approval ID.' });
+      }
+
+      let matched: PendingAdminApproval | undefined;
+      await mutateCmsStore((store) => {
+        const idx = (store.pendingAdminApprovals || []).findIndex((p) => p.id === id);
+        if (idx >= 0) {
+          matched = store.pendingAdminApprovals[idx];
+          store.pendingAdminApprovals.splice(idx, 1);
+        }
+      });
+
+      if (!matched || Date.parse(matched.expires_at) <= Date.now()) {
+        return res.status(404).json({ ok: false, error: 'Pending approval request expired or not found.' });
+      }
+
+      if (decision === 'deny') {
+        return res.json({ ok: true, status: 'denied' });
+      }
+
+      const plainPassword = decryptPendingPassword(matched.encrypted_password);
+      if (!plainPassword) {
+        return res.status(500).json({ ok: false, error: 'Could not decrypt pending credentials.' });
+      }
+
+      const result = await provisionApprovedAdminUser({
+        email: matched.email,
+        password: plainPassword,
+        role: matched.role,
+      });
+      if (!result.ok) {
+        return res.status(result.status).json({ ok: false, error: result.error });
+      }
+
+      return res.status(201).json({ ok: true, status: 'approved', user: result.user });
+    }
+  );
+
+  app.get('/api/blog-admin/approve-user', async (req: Request, res: Response) => {
+    const token = typeof req.query.token === 'string' ? req.query.token.trim() : '';
+    const decision = req.query.decision === 'deny' ? 'deny' : 'allow';
+    if (!/^[a-f0-9]{32,128}$/i.test(token)) {
+      return res
+        .status(400)
+        .type('text/html')
+        .send('<html><body style="font-family:sans-serif;padding:40px;text-align:center;"><h2>Invalid Approval Link</h2><p>This approval link is malformed or expired.</p></body></html>');
+    }
+
+    const tokenHash = hashApprovalToken(token);
+    const store = await readCmsStore();
+    const matched = (store.pendingAdminApprovals || []).find(
+      (item) => timingSafeHexEquals(item.token_hash, tokenHash) && Date.parse(item.expires_at) > Date.now()
+    );
+
+    if (!matched) {
+      return res
+        .status(404)
+        .type('text/html')
+        .send('<html><body style="font-family:sans-serif;padding:40px;text-align:center;"><h2>Approval Request Expired</h2><p>This request was already processed or has expired.</p></body></html>');
+    }
+
+    const isAllow = decision === 'allow';
+    return res
+      .status(200)
+      .type('text/html')
+      .send(`<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm Admin Approval</title></head>
+<body style="font-family:Arial,sans-serif;background:#f8fafc;padding:32px;">
+  <div style="max-width:460px;margin:40px auto;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:28px;text-align:center;">
+    <h2 style="color:#13294b;margin:0 0 10px;">${isAllow ? 'Allow Admin Creation?' : 'Reject Admin Request?'}</h2>
+    <p style="color:#475569;font-size:14px;line-height:1.5;">
+      User: <strong>${escapeHtml(matched.email)}</strong><br/>
+      Role: <strong>${escapeHtml(matched.role)}</strong>
+    </p>
+    <form method="POST" action="/api/blog-admin/approve-user" style="margin-top:22px;">
+      <input type="hidden" name="token" value="${escapeHtml(token)}" />
+      <input type="hidden" name="decision" value="${escapeHtml(decision)}" />
+      <button type="submit" style="background:${isAllow ? '#13294b' : '#dc2626'};color:#fff;border:none;padding:12px 22px;border-radius:8px;font-weight:bold;font-size:14px;cursor:pointer;">
+        ${isAllow ? 'Confirm Allow &amp; Create Admin' : 'Confirm Reject Request'}
+      </button>
+    </form>
+  </div>
+</body>
+</html>`);
+  });
+
+  app.post(
+    '/api/blog-admin/approve-user',
+    express.urlencoded({ extended: false }),
+    checkSameOrigin,
+    authLimiter,
+    async (req: Request, res: Response) => {
+      const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+      const decision = req.body?.decision === 'deny' ? 'deny' : 'allow';
+      if (!/^[a-f0-9]{32,128}$/i.test(token)) {
+        return res.status(400).type('text/html').send('<h3>Invalid token.</h3>');
+      }
+
+      const tokenHash = hashApprovalToken(token);
+      let matched: PendingAdminApproval | undefined;
+      await mutateCmsStore((store) => {
+        const idx = (store.pendingAdminApprovals || []).findIndex((item) =>
+          timingSafeHexEquals(item.token_hash, tokenHash)
+        );
+        if (idx >= 0) {
+          matched = store.pendingAdminApprovals[idx];
+          store.pendingAdminApprovals.splice(idx, 1);
+        }
+      });
+
+      if (!matched || Date.parse(matched.expires_at) <= Date.now()) {
+        return res
+          .status(404)
+          .type('text/html')
+          .send('<html><body style="font-family:sans-serif;padding:40px;text-align:center;"><h2>Link Expired or Already Used</h2></body></html>');
+      }
+
+      if (decision === 'deny') {
+        return res
+          .status(200)
+          .type('text/html')
+          .send(`<html><body style="font-family:sans-serif;padding:40px;text-align:center;"><h2>Request Rejected</h2><p>Admin creation for <strong>${escapeHtml(matched.email)}</strong> has been blocked.</p></body></html>`);
+      }
+
+      const plainPassword = decryptPendingPassword(matched.encrypted_password);
+      if (!plainPassword) {
+        return res.status(500).type('text/html').send('<h3>Could not decrypt pending approval credentials.</h3>');
+      }
+
+      const result = await provisionApprovedAdminUser({
+        email: matched.email,
+        password: plainPassword,
+        role: matched.role,
+      });
+
+      if (!result.ok) {
+        return res
+          .status(result.status)
+          .type('text/html')
+          .send(`<html><body style="font-family:sans-serif;padding:40px;text-align:center;"><h2>Could Not Create Admin</h2><p>${escapeHtml(result.error)}</p></body></html>`);
+      }
+
+      return res
+        .status(200)
+        .type('text/html')
+        .send(`<html><body style="font-family:sans-serif;padding:40px;text-align:center;"><h2 style="color:#065f46;">Admin Approved &amp; Created!</h2><p><strong>${escapeHtml(matched.email)}</strong> can now sign in at <a href="/admin">/admin</a>.</p></body></html>`);
+    }
+  );
+
   app.post(
     '/api/blog-admin/users',
     checkSameOrigin,
@@ -1672,7 +2144,8 @@ async function startServer() {
       const email = sanitizeText(req.body.email, 160).toLowerCase();
       const password = typeof req.body.password === 'string' ? req.body.password : '';
       const rawRole = typeof req.body.role === 'string' ? req.body.role.trim() : 'website_admin';
-      const role = rawRole === 'editor' ? 'editor' : 'website_admin';
+      const role: 'website_admin' | 'editor' = rawRole === 'editor' ? 'editor' : 'website_admin';
+      const requireEmailApproval = req.body.requireEmailApproval !== false;
 
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
         return res.status(400).json({ ok: false, error: 'Please enter a valid email address.' });
@@ -1690,32 +2163,25 @@ async function startServer() {
       }
 
       try {
-        // Check if user already exists in Supabase Auth
+        // Check if already authorized
         const listRes = await fetch(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
           headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
         });
         const listData = listRes.ok
-          ? ((await listRes.json()) as {
-              users?: Array<{ id: string; email?: string }>;
-            })
+          ? ((await listRes.json()) as { users?: Array<{ id: string; email?: string }> })
           : { users: [] };
         const existingAuthUser = (listData.users || []).find(
           (u) => (u.email || '').toLowerCase() === email
         );
-
-        let targetUserId = existingAuthUser?.id || '';
-
-        if (targetUserId) {
-          // Verify they don't already have admin access on this site or master_admin
+        if (existingAuthUser?.id) {
           const existingAdminRes = await fetch(
             `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
-              targetUserId
+              existingAuthUser.id
             )}&select=user_id,role,website_id`,
             { headers: buildSupabaseHeaders(cfg.secretKey) }
           );
           if (existingAdminRes.ok) {
             const rows = (await existingAdminRes.json()) as Array<{
-              user_id: string;
               role: string;
               website_id: string | null;
             }>;
@@ -1726,70 +2192,59 @@ async function startServer() {
               });
             }
           }
-
-          // Update password & confirm email for existing Auth user
-          const updateRes = await fetch(
-            `${cfg.authUrl}/admin/users/${encodeURIComponent(targetUserId)}`,
-            {
-              method: 'PUT',
-              headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
-              body: JSON.stringify({ password, email_confirm: true }),
-            }
-          );
-          if (!updateRes.ok) {
-            return res.status(400).json({
-              ok: false,
-              error: 'Could not update credentials for existing user.',
-            });
-          }
-        } else {
-          const createRes = await fetch(`${cfg.authUrl}/admin/users`, {
-            method: 'POST',
-            headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
-            body: JSON.stringify({ email, password, email_confirm: true }),
-          });
-          if (!createRes.ok) {
-            const errJson = (await createRes.json().catch(() => ({}))) as {
-              msg?: string;
-              message?: string;
-            };
-            const detail = sanitizeText(errJson.msg || errJson.message || '', 140);
-            return res.status(400).json({
-              ok: false,
-              error: detail || 'Could not create user in Supabase Auth.',
-            });
-          }
-          const created = (await createRes.json()) as { id?: string };
-          if (!created.id) {
-            return res.status(502).json({ ok: false, error: 'Invalid user ID returned.' });
-          }
-          targetUserId = created.id;
         }
 
-        const insertAdminRes = await fetch(`${cfg.restUrl}/blog_admins`, {
-          method: 'POST',
-          headers: buildSupabaseHeaders(cfg.secretKey),
-          body: JSON.stringify({
-            user_id: targetUserId,
-            role,
-            website_id: WEBSITE_ID,
-          }),
+        if (!requireEmailApproval) {
+          const directResult = await provisionApprovedAdminUser({ email, password, role });
+          if (!directResult.ok) {
+            return res.status(directResult.status).json({ ok: false, error: directResult.error });
+          }
+          return res.status(201).json({ ok: true, pending: false, user: directResult.user });
+        }
+
+        const rawToken = crypto.randomBytes(32).toString('hex');
+        const approvalId = crypto.randomUUID();
+        const now = new Date();
+        const expiresAt = new Date(now.getTime() + 30 * 60 * 1000).toISOString();
+        const masterEmail = await resolveMasterNotificationEmail(req.blogAdmin!.email);
+        const origin = resolveOrigin(req);
+        const allowUrl = `${origin}/api/blog-admin/approve-user?token=${rawToken}&decision=allow`;
+        const denyUrl = `${origin}/api/blog-admin/approve-user?token=${rawToken}&decision=deny`;
+
+        const emailResult = await sendMasterApprovalNotificationEmail({
+          toEmail: masterEmail,
+          requestedEmail: email,
+          requestedRole: role,
+          requestedByEmail: req.blogAdmin!.email,
+          allowUrl,
+          denyUrl,
         });
-        if (!insertAdminRes.ok) {
-          return res.status(502).json({
-            ok: false,
-            error: 'User created in Auth, but could not assign admin permissions.',
-          });
-        }
 
-        return res.status(201).json({
-          ok: true,
-          user: {
-            user_id: targetUserId,
+        await mutateCmsStore((store) => {
+          store.pendingAdminApprovals = (store.pendingAdminApprovals || []).filter(
+            (p) => p.email !== email && Date.parse(p.expires_at) > Date.now()
+          );
+          store.pendingAdminApprovals.push({
+            id: approvalId,
             email,
             role,
             website_id: WEBSITE_ID,
-          },
+            encrypted_password: encryptPendingPassword(password),
+            requested_by_email: req.blogAdmin!.email,
+            token_hash: hashApprovalToken(rawToken),
+            expires_at: expiresAt,
+            created_at: now.toISOString(),
+            email_sent: emailResult.sent,
+          });
+        });
+
+        return res.status(202).json({
+          ok: true,
+          pending: true,
+          approvalId,
+          emailSent: emailResult.sent,
+          masterEmail,
+          expiresAt,
         });
       } catch {
         return res.status(502).json({ ok: false, error: 'Failed to create user.' });
