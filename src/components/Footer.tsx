@@ -5,9 +5,10 @@ import { AMITY_WHATSAPP_NUMBER, buildAmityWhatsAppUrl } from '../utils/whatsapp'
 
 interface FooterProps {
   onOpenModal: (courseName?: string, sourceEvent?: 'apply' | 'whatsappModal') => void;
+  onNavigate?: (to: string) => void;
 }
 
-export const Footer: React.FC<FooterProps> = ({ onOpenModal }) => {
+export const Footer: React.FC<FooterProps> = ({ onOpenModal, onNavigate }) => {
   const [showStickyMobile, setShowStickyMobile] = useState(false);
 
   useEffect(() => {
@@ -20,16 +21,107 @@ export const Footer: React.FC<FooterProps> = ({ onOpenModal }) => {
 
   const whatsappHref = buildAmityWhatsAppUrl();
 
+  const handleNavClick = (e: React.MouseEvent<HTMLAnchorElement>, to: string) => {
+    if (onNavigate) {
+      e.preventDefault();
+      onNavigate(to);
+    }
+  };
+
   return (
     <>
-      <footer className="bg-gray-900 text-white pt-6 pb-16 sm:pb-6">
-        <div className="site-container text-center">
-          <p className="text-xs sm:text-sm mb-2 text-slate-300">
-            I authorize a representative to contact me via phone and/or email. This will override registry on DND/NDNC.
-          </p>
-          <p className="text-xs sm:text-sm text-slate-400">
-            © {new Date().getFullYear()} Amity University Online Admissions. All rights reserved.
-          </p>
+      <footer className="bg-gray-900 text-white pt-10 pb-16 sm:pb-8 border-t border-gray-800">
+        <div className="site-container">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 pb-8 border-b border-gray-800 text-left">
+            <div className="space-y-3">
+              <p className="text-base font-bold text-white">Amity University Online</p>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                UGC-entitled digital campus offering accredited UG, PG, and Dual online degrees
+                backed by global rankings, Zero-Cost EMI, and dedicated career assistance.
+              </p>
+              <p className="text-xs text-slate-400">
+                Campus: Sector-125, Noida, Uttar Pradesh — 201313
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-[#feca21] mb-3">
+                Online Programs
+              </p>
+              <ul className="space-y-2 text-xs text-slate-300">
+                {[
+                  { label: 'Online MBA', href: '/programs/mba' },
+                  { label: 'Online BBA', href: '/programs/bba' },
+                  { label: 'Online MCA', href: '/programs/mca' },
+                  { label: 'Online BCA', href: '/programs/bca' },
+                  { label: 'Online B.Com & M.Com', href: '/programs/bcom' },
+                  { label: 'View All 13 Programs', href: '/programs' },
+                ].map((item) => (
+                  <li key={item.href}>
+                    <a
+                      href={item.href}
+                      onClick={(e) => handleNavClick(e, item.href)}
+                      className="hover:text-[#feca21] transition-colors"
+                    >
+                      {item.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wider text-[#feca21] mb-3">
+                Explore Amity Online
+              </p>
+              <ul className="space-y-2 text-xs text-slate-300">
+                {[
+                  { label: 'About Us', href: '/about-us' },
+                  { label: 'Career Services & Placements', href: '/career-services' },
+                  { label: 'Scholarships & Financial Aid', href: '/scholarships' },
+                  { label: 'Knowledge Hub & Blogs', href: '/blogs/' },
+                  { label: 'Contact Us & Support', href: '/contact-us' },
+                ].map((item) => (
+                  <li key={item.href}>
+                    <a
+                      href={item.href}
+                      onClick={(e) => handleNavClick(e, item.href)}
+                      className="hover:text-[#feca21] transition-colors"
+                    >
+                      {item.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="space-y-3">
+              <p className="text-xs font-bold uppercase tracking-wider text-[#feca21]">
+                Admissions Helpline
+              </p>
+              <p className="text-sm font-bold text-white tabular-nums">+91 6388603391</p>
+              <p className="text-xs text-slate-400">
+                Speak directly with our admission desk for fee breakdown, scholarships &amp; EMI.
+              </p>
+              <button
+                type="button"
+                onClick={() => onOpenModal()}
+                className="btn-secondary px-4 py-2 rounded-md text-xs font-bold"
+              >
+                Request Free Callback
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-6 text-center space-y-1.5">
+            <p className="text-xs text-slate-400">
+              I authorize a representative to contact me via phone and/or email. This will override
+              registry on DND/NDNC.
+            </p>
+            <p className="text-xs text-slate-500">
+              © {new Date().getFullYear()} Amity University Online Admissions. All rights reserved.
+            </p>
+          </div>
         </div>
       </footer>
 

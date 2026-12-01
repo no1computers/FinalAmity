@@ -220,6 +220,46 @@ export const programsList: ProgramItem[] = [
     approvedBy: 'UGC-Entitled · Data Science Specialization',
     image: imgMscDataScience,
   },
+  {
+    id: 'ma',
+    course: 'MA',
+    duration: '2 Years (4 Semesters)',
+    fees: '₹1,10,000 Total · ₹4,583/mo EMI',
+    approvedBy: 'UGC-Entitled · Journalism & Public Policy',
+    image: imgArtsBook,
+  },
+  {
+    id: 'mba-exec',
+    course: 'MBA Executive',
+    duration: '2 Years (4 Semesters)',
+    fees: '₹2,25,000 Total · ₹9,375/mo EMI',
+    approvedBy: 'UGC-Entitled · Working Professionals Track',
+    image: imgMbaMgmt,
+  },
+  {
+    id: 'bba-mba',
+    course: 'BBA + MBA',
+    duration: '4.5 Years (9 Semesters)',
+    fees: '₹2,99,000 Total · ₹8,305/mo EMI',
+    approvedBy: 'UGC-Entitled · Integrated Dual Degree',
+    image: heroStudent,
+  },
+  {
+    id: 'bca-mca',
+    course: 'BCA + MCA',
+    duration: '4.5 Years (9 Semesters)',
+    fees: '₹2,65,000 Total · ₹7,361/mo EMI',
+    approvedBy: 'UGC-Entitled · Integrated Tech Dual Degree',
+    image: imgTechIt,
+  },
+  {
+    id: 'bcom-mba',
+    course: 'B.Com + MBA',
+    duration: '4.5 Years (9 Semesters)',
+    fees: '₹2,55,000 Total · ₹7,083/mo EMI',
+    approvedBy: 'UGC-Entitled · Integrated Finance Dual Degree',
+    image: imgBcomFinance,
+  },
 ];
 
 export const whyPursueList: WhyPursueItem[] = [

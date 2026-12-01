@@ -1,5 +1,17 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Phone, ChevronDown, Menu, X, GraduationCap, FileCheck, BookOpen } from 'lucide-react';
+import {
+  Phone,
+  ChevronDown,
+  Menu,
+  X,
+  GraduationCap,
+  FileCheck,
+  BookOpen,
+  Briefcase,
+  Award,
+  Building2,
+  PhoneCall,
+} from 'lucide-react';
 import { ProgramTab } from './ProgramsSection';
 import { AMITY_WHATSAPP_NUMBER } from '../utils/whatsapp';
 
@@ -37,6 +49,16 @@ export const Header: React.FC<HeaderProps> = ({
     const el = document.getElementById(id);
     if (el) {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    if (onNavigate) {
+      if (id === 'blog') {
+        onNavigate('/blogs/');
+      } else if (id === 'programs') {
+        onNavigate('/programs');
+      } else {
+        onNavigate('/');
+      }
     }
   };
 
@@ -119,6 +141,20 @@ export const Header: React.FC<HeaderProps> = ({
                       <span>Under Graduate (BBA, BCA, BA)</span>
                       <span className="text-xs text-slate-400">3 Yrs</span>
                     </button>
+                    <a
+                      href="/programs"
+                      onClick={(e) => {
+                        if (onNavigate) {
+                          e.preventDefault();
+                          setProgramsMenuOpen(false);
+                          onNavigate('/programs');
+                        }
+                      }}
+                      className="w-full text-left px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-[#1a315b]/5 hover:text-[#1a315b] flex items-center justify-between border-t border-gray-100 mt-1"
+                    >
+                      <span>Compare Program Syllabus &amp; Fees</span>
+                      <span className="text-xs text-[#1a315b] font-semibold">View &rarr;</span>
+                    </a>
                     <div className="border-t border-gray-100 mt-1 pt-1 px-3">
                       <button
                         type="button"
@@ -135,6 +171,40 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
 
+              {/* Career Services */}
+              <a
+                href="/career-services"
+                onClick={(e) => {
+                  if (onNavigate) {
+                    e.preventDefault();
+                    setProgramsMenuOpen(false);
+                    setAdmissionsMenuOpen(false);
+                    onNavigate('/career-services');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-[#1a315b]/5 transition-colors whitespace-nowrap"
+              >
+                <Briefcase className="w-4 h-4 text-[#1a315b]" aria-hidden="true" />
+                <span>Career Services</span>
+              </a>
+
+              {/* Scholarships */}
+              <a
+                href="/scholarships"
+                onClick={(e) => {
+                  if (onNavigate) {
+                    e.preventDefault();
+                    setProgramsMenuOpen(false);
+                    setAdmissionsMenuOpen(false);
+                    onNavigate('/scholarships');
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-[#1a315b]/5 transition-colors whitespace-nowrap"
+              >
+                <Award className="w-4 h-4 text-[#1a315b]" aria-hidden="true" />
+                <span>Scholarships</span>
+              </a>
+
               {/* Admissions Button with Dropdown */}
               <div className="relative">
                 <button
@@ -144,7 +214,7 @@ export const Header: React.FC<HeaderProps> = ({
                     setProgramsMenuOpen(false);
                   }}
                   aria-expanded={admissionsMenuOpen}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-[#1a315b]/5 transition-colors whitespace-nowrap cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-[#1a315b]/5 transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <FileCheck className="w-4 h-4 text-[#1a315b]" aria-hidden="true" />
                   <span>Admissions</span>
@@ -157,7 +227,7 @@ export const Header: React.FC<HeaderProps> = ({
                 </button>
 
                 {admissionsMenuOpen && (
-                  <div className="absolute left-0 top-full mt-2 w-60 bg-white rounded-lg border border-gray-200 shadow-xl py-2 z-50">
+                  <div className="absolute left-0 top-full mt-2 w-64 bg-white rounded-lg border border-gray-200 shadow-xl py-2 z-50">
                     <button
                       type="button"
                       onClick={() => scrollToSection('admissionprocess')}
@@ -172,20 +242,32 @@ export const Header: React.FC<HeaderProps> = ({
                     >
                       Approvals &amp; Accreditations
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => scrollToSection('samplecertificate')}
-                      className="w-full text-left px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-[#1a315b]/5 hover:text-[#1a315b] cursor-pointer"
+                    <a
+                      href="/about-us"
+                      onClick={(e) => {
+                        if (onNavigate) {
+                          e.preventDefault();
+                          setAdmissionsMenuOpen(false);
+                          onNavigate('/about-us');
+                        }
+                      }}
+                      className="block w-full text-left px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-[#1a315b]/5 hover:text-[#1a315b]"
                     >
-                      Sample Degree Certificate
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => scrollToSection('faq')}
-                      className="w-full text-left px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-[#1a315b]/5 hover:text-[#1a315b] cursor-pointer"
+                      About Amity Online
+                    </a>
+                    <a
+                      href="/contact-us"
+                      onClick={(e) => {
+                        if (onNavigate) {
+                          e.preventDefault();
+                          setAdmissionsMenuOpen(false);
+                          onNavigate('/contact-us');
+                        }
+                      }}
+                      className="block w-full text-left px-4 py-2.5 text-sm font-medium text-slate-800 hover:bg-[#1a315b]/5 hover:text-[#1a315b]"
                     >
-                      Admission FAQs
-                    </button>
+                      Contact &amp; Helpline
+                    </a>
                   </div>
                 )}
               </div>
@@ -194,7 +276,7 @@ export const Header: React.FC<HeaderProps> = ({
               <button
                 type="button"
                 onClick={() => scrollToSection('blog')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-[#1a315b]/5 transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-[#1a315b]/5 transition-colors whitespace-nowrap cursor-pointer"
               >
                 <BookOpen className="w-4 h-4 text-[#1a315b]" aria-hidden="true" />
                 <span>Blog</span>
@@ -244,22 +326,54 @@ export const Header: React.FC<HeaderProps> = ({
               <GraduationCap className="w-4 h-4" />
               <span>Programs (UG, PG &amp; Dual)</span>
             </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection('admissionprocess')}
-              className="w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-gray-50 flex items-center gap-2 cursor-pointer"
+            <a
+              href="/career-services"
+              onClick={(e) => {
+                e.preventDefault();
+                setMobileMenuOpen(false);
+                if (onNavigate) onNavigate('/career-services');
+              }}
+              className="w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-gray-50 flex items-center gap-2"
             >
-              <FileCheck className="w-4 h-4" />
-              <span>Admissions &amp; Eligibility</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => scrollToSection('blog')}
-              className="w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-gray-50 flex items-center gap-2 cursor-pointer"
+              <Briefcase className="w-4 h-4" />
+              <span>Career Services &amp; Placements</span>
+            </a>
+            <a
+              href="/scholarships"
+              onClick={(e) => {
+                e.preventDefault();
+                setMobileMenuOpen(false);
+                if (onNavigate) onNavigate('/scholarships');
+              }}
+              className="w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-gray-50 flex items-center gap-2"
             >
-              <BookOpen className="w-4 h-4" />
-              <span>Blog &amp; Career Insights</span>
-            </button>
+              <Award className="w-4 h-4" />
+              <span>Scholarships &amp; EMI</span>
+            </a>
+            <a
+              href="/about-us"
+              onClick={(e) => {
+                e.preventDefault();
+                setMobileMenuOpen(false);
+                if (onNavigate) onNavigate('/about-us');
+              }}
+              className="w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-gray-50 flex items-center gap-2"
+            >
+              <Building2 className="w-4 h-4" />
+              <span>About Amity Online</span>
+            </a>
+            <a
+              href="/contact-us"
+              onClick={(e) => {
+                e.preventDefault();
+                setMobileMenuOpen(false);
+                if (onNavigate) onNavigate('/contact-us');
+              }}
+              className="w-full text-left px-3 py-2.5 rounded-md text-sm font-semibold text-[#1a315b] hover:bg-gray-50 flex items-center gap-2"
+            >
+              <PhoneCall className="w-4 h-4" />
+              <span>Contact Us</span>
+            </a>
             <a
               href="/blogs/"
               onClick={(e) => {

@@ -1307,10 +1307,56 @@ function injectPageCanonicalIntoHtml(html: string, reqPath: string, origin: stri
     .replace('</head>', `    ${headExtras}\n  </head>`);
 }
 
+const KNOWN_PROGRAM_SLUGS = new Set([
+  'mba',
+  'bba',
+  'mca',
+  'bca',
+  'bcom',
+  'mcom',
+  'ba',
+  'msc',
+  'ma',
+  'mba-exec',
+  'mba-executive',
+  'executive-mba',
+  'bba-mba',
+  'bba+mba',
+  'bca-mca',
+  'bca+mca',
+  'bcom-mba',
+  'b.com+mba',
+  'b.com',
+  'm.com',
+  'm.sc',
+  'master-of-business-administration-online',
+  'master-of-business-administration-online-me',
+  'bachelor-of-business-administration-online',
+  'bachelor-of-business-administration-online-me',
+  'master-of-computer-applications-online',
+  'master-of-computer-applications-online-me',
+  'bachelor-of-computer-applications-online',
+  'bachelor-of-computer-applications-online-me',
+  'bachelor-of-commerce-online',
+  'master-of-commerce-online',
+  'bachelor-of-arts-online',
+  'master-of-arts-online',
+  'master-of-science-data-science-online',
+]);
+
 function isKnownPageRoute(reqPath: string): boolean {
   const clean = reqPath.replace(/\/+$/, '') || '/';
+  const programMatch = clean.match(/^\/programs\/([a-z0-9.+-]+)$/i);
+  if (programMatch && KNOWN_PROGRAM_SLUGS.has(programMatch[1].toLowerCase())) {
+    return true;
+  }
   return (
     clean === '/' ||
+    clean === '/programs' ||
+    clean === '/career-services' ||
+    clean === '/scholarships' ||
+    clean === '/about-us' ||
+    clean === '/contact-us' ||
     clean === '/blogs' ||
     clean === '/blog' ||
     /^\/blogs\/category\/[a-z0-9-]+$/i.test(clean) ||
@@ -3634,6 +3680,43 @@ async function startServer() {
       })
       .join('\n');
 
+    const programSlugs = [
+      'mba',
+      'bba',
+      'mca',
+      'bca',
+      'bcom',
+      'mcom',
+      'ba',
+      'msc',
+      'ma',
+      'mba-exec',
+      'bba-mba',
+      'bca-mca',
+      'bcom-mba',
+    ];
+    const programUrlsXml = programSlugs
+      .map(
+        (slug) => `  <url>
+    <loc>${escapeXml(`${baseUrl}/programs/${slug}/`)}</loc>
+    <lastmod>${escapeXml(today)}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>`
+      )
+      .join('\n');
+
+    const officialStaticUrlsXml = ['career-services', 'scholarships', 'about-us', 'contact-us']
+      .map(
+        (slug) => `  <url>
+    <loc>${escapeXml(`${baseUrl}/${slug}/`)}</loc>
+    <lastmod>${escapeXml(today)}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>`
+      )
+      .join('\n');
+
     res.type('application/xml').send(
       `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
@@ -3643,6 +3726,14 @@ async function startServer() {
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
   </url>
+  <url>
+    <loc>${escapeXml(`${baseUrl}/programs/`)}</loc>
+    <lastmod>${escapeXml(today)}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+${programUrlsXml}
+${officialStaticUrlsXml}
   <url>
     <loc>${escapeXml(`${baseUrl}/blogs/`)}</loc>
     <lastmod>${escapeXml(today)}</lastmod>

@@ -15,9 +15,12 @@ import { FAQ } from './components/FAQ';
 import { ConnectQueriesCTA } from './components/ConnectQueriesCTA';
 import { Footer } from './components/Footer';
 import { ApplyModal, BlogLeadContext } from './components/ApplyModal';
+import { OfficialPageKey, OfficialPages } from './components/OfficialPages';
+import { ProgramDetailsPage } from './components/ProgramDetailsPage';
 import { PublicBlogPages } from './components/PublicBlogPages';
 import { AdminAuthProvider } from './components/admin/AdminAuthContext';
 import { AdminRouter } from './components/admin/AdminRouter';
+import { getProgramDetailBySlug } from './data/programDetailsData';
 
 function AppShell() {
   const [pathname, setPathname] = useState(() => {
@@ -60,13 +63,34 @@ function AppShell() {
   const isBlogRoute = /^\/(?:blogs|blog)(?:\/|$)/i.test(pathname);
   const cleanPathname = pathname.replace(/\/+$/, '') || '/';
   const isHomeRoute = cleanPathname === '/';
-  const isNotFoundRoute = !isHomeRoute && !isAdminRoute && !isBlogRoute;
+  const officialSlugMatch = cleanPathname.match(
+    /^\/(career-services|scholarships|about-us|contact-us)$/i
+  );
+  const officialPageKey = officialSlugMatch
+    ? (officialSlugMatch[1].toLowerCase() as OfficialPageKey)
+    : null;
+  const programRouteMatch = cleanPathname.match(/^\/programs(?:\/([a-z0-9.+-]+))?$/i);
+  const isProgramsIndexRoute = cleanPathname === '/programs';
+  const matchedProgram =
+    programRouteMatch && programRouteMatch[1]
+      ? getProgramDetailBySlug(programRouteMatch[1])
+      : null;
+  const isProgramRoute = isProgramsIndexRoute || Boolean(matchedProgram);
+  const isNotFoundRoute =
+    !isHomeRoute && !isAdminRoute && !isBlogRoute && !isProgramRoute && !officialPageKey;
 
   useEffect(() => {
     if (isAdminRoute || isBlogRoute) return;
 
     const origin = window.location.origin;
-    const canonicalUrl = `${origin}/`;
+    const canonicalPath = officialPageKey
+      ? `/${officialPageKey}/`
+      : isProgramRoute
+      ? matchedProgram
+        ? `/programs/${matchedProgram.slug}/`
+        : '/programs/'
+      : '/';
+    const canonicalUrl = `${origin}${canonicalPath}`;
 
     let canonical = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
     if (!canonical) {
@@ -99,8 +123,30 @@ function AppShell() {
     if (robots) {
       robots.content = 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
     }
-    document.title = 'Amity University Online | UGC-Entitled Online Degrees';
-  }, [isAdminRoute, isBlogRoute, isNotFoundRoute]);
+    if (officialPageKey === 'career-services') {
+      document.title = 'Career Services & Placements | Amity University Online';
+    } else if (officialPageKey === 'scholarships') {
+      document.title = 'Scholarships & Zero-Cost EMI | Amity University Online';
+    } else if (officialPageKey === 'about-us') {
+      document.title = 'About Us & Global Accreditations | Amity University Online';
+    } else if (officialPageKey === 'contact-us') {
+      document.title = 'Contact Us & Admissions Helpline | Amity University Online';
+    } else if (matchedProgram) {
+      document.title = `${matchedProgram.fullTitle} | Amity University Online`;
+    } else if (isProgramsIndexRoute) {
+      document.title = 'Online UG & PG Degree Programs | Amity University Online';
+    } else {
+      document.title = 'Amity University Online | UGC-Entitled Online Degrees';
+    }
+  }, [
+    isAdminRoute,
+    isBlogRoute,
+    isNotFoundRoute,
+    isProgramRoute,
+    isProgramsIndexRoute,
+    matchedProgram,
+    officialPageKey,
+  ]);
 
   useEffect(() => {
     if (isAdminRoute) return;
@@ -139,6 +185,46 @@ function AppShell() {
           pathname={pathname}
           onNavigate={navigate}
           onOpenApplyModal={handleOpenModal}
+        />
+        <ApplyModal
+          isOpen={modalOpen}
+          onClose={() => setModalOpen(false)}
+          defaultCourse={selectedCourse}
+          sourceEvent={sourceEvent}
+          blogContext={blogContext}
+        />
+      </>
+    );
+  }
+
+  if (officialPageKey) {
+    return (
+      <>
+        <OfficialPages
+          page={officialPageKey}
+          onNavigate={navigate}
+          onOpenModal={handleOpenModal}
+          onSelectProgramTab={(tab) => setProgramTab(tab)}
+        />
+        <ApplyModal
+          isOpen={modalOpen}
+          onClose={() => setModalOpen(false)}
+          defaultCourse={selectedCourse}
+          sourceEvent={sourceEvent}
+          blogContext={blogContext}
+        />
+      </>
+    );
+  }
+
+  if (isProgramRoute) {
+    return (
+      <>
+        <ProgramDetailsPage
+          slug={matchedProgram ? matchedProgram.slug : undefined}
+          onNavigate={navigate}
+          onOpenModal={handleOpenModal}
+          onSelectProgramTab={(tab) => setProgramTab(tab)}
         />
         <ApplyModal
           isOpen={modalOpen}
@@ -224,6 +310,7 @@ function AppShell() {
         <ProgramsSection
           activeTab={programTab}
           onTabChange={setProgramTab}
+          onViewDetails={(programSlug) => navigate(`/programs/${programSlug}`)}
           onApplyCourse={(course) =>
             handleOpenModal(course, 'apply', {
               sourceType: 'landing_page',
@@ -300,7 +387,7 @@ function AppShell() {
       </main>
 
       {/* 11. Footer + Sticky Mobile CTA + Floating WhatsApp */}
-      <Footer onOpenModal={handleOpenModal} />
+      <Footer onOpenModal={handleOpenModal} onNavigate={navigate} />
 
       {/* 12. Application / Counselling Modal */}
       <ApplyModal
