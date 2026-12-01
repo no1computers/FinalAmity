@@ -324,6 +324,21 @@ function buildSupabaseHeaders(apiKey: string, bearerJwt?: string): Record<string
   return headers;
 }
 
+function hasTrueSecretKey(cfg: ReturnType<typeof getSupabaseConfig>): boolean {
+  return Boolean(cfg.secretKey && !cfg.secretKey.startsWith('sb_publishable_'));
+}
+
+function buildAdminRestHeaders(
+  cfg: ReturnType<typeof getSupabaseConfig>,
+  admin: AuthenticatedAdmin
+): Record<string, string> {
+  if (hasTrueSecretKey(cfg)) {
+    return buildSupabaseHeaders(cfg.secretKey);
+  }
+  const apiKey = cfg.publishableKey || cfg.secretKey;
+  return buildSupabaseHeaders(apiKey, admin.accessToken);
+}
+
 function createRateLimiter(maxRequests: number, windowMs: number) {
   const buckets = new Map<string, RateBucket>();
 
@@ -727,36 +742,38 @@ async function verifyMasterOrWebsiteAdmin(
   const userData = (await userRes.json()) as { id?: string; email?: string };
   if (!userData.id || !userData.email) return null;
 
-  const lookupHeaders = cfg.secretKey
+  const hasTrueSecretKey = Boolean(
+    cfg.secretKey && !cfg.secretKey.startsWith('sb_publishable_')
+  );
+  const primaryHeaders = hasTrueSecretKey
     ? buildSupabaseHeaders(cfg.secretKey)
     : buildSupabaseHeaders(authApiKey, accessToken);
+  const userJwtHeaders = buildSupabaseHeaders(authApiKey, accessToken);
 
-  const siteRes = await fetch(
-    `${cfg.restUrl}/websites?website_id=eq.${encodeURIComponent(
-      WEBSITE_ID
-    )}&is_active=eq.true&select=website_id,website_name`,
-    {
-      headers: lookupHeaders,
+  async function queryWithFallback(pathAndQuery: string): Promise<Array<Record<string, unknown>>> {
+    const first = await fetch(`${cfg.restUrl}${pathAndQuery}`, { headers: primaryHeaders });
+    if (first.ok) {
+      const rows = (await first.json()) as Array<Record<string, unknown>>;
+      if (Array.isArray(rows) && rows.length > 0) return rows;
     }
-  );
-  if (!siteRes.ok) return null;
-  const siteRows = (await siteRes.json()) as Array<{ website_id: string }>;
-  if (!Array.isArray(siteRows) || siteRows.length === 0) return null;
+    if (hasTrueSecretKey) {
+      const fallback = await fetch(`${cfg.restUrl}${pathAndQuery}`, { headers: userJwtHeaders });
+      if (fallback.ok) {
+        const rows = (await fallback.json()) as Array<Record<string, unknown>>;
+        if (Array.isArray(rows)) return rows;
+      }
+    }
+    return [];
+  }
 
-  const adminRes = await fetch(
-    `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
-      userData.id
-    )}&select=user_id,role,website_id`,
-    {
-      headers: lookupHeaders,
-    }
-  );
-  if (!adminRes.ok) return null;
-  const adminRows = (await adminRes.json()) as Array<{
-    user_id: string;
-    role: string;
-    website_id: string | null;
-  }>;
+  const siteRows = (await queryWithFallback(
+    `/websites?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&is_active=eq.true&select=website_id,website_name`
+  )) as Array<{ website_id: string }>;
+  if (siteRows.length === 0) return null;
+
+  const adminRows = (await queryWithFallback(
+    `/blog_admins?user_id=eq.${encodeURIComponent(userData.id)}&select=user_id,role,website_id`
+  )) as Array<{ user_id: string; role: string; website_id: string | null }>;
 
   const authorized = adminRows.find(
     (row) => row.role === 'master_admin' || row.website_id === WEBSITE_ID
@@ -2789,11 +2806,8 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     await promoteDueScheduledPosts();
     const cfg = getSupabaseConfig();
-    const authApiKey = cfg.publishableKey || cfg.secretKey;
     const admin = req.blogAdmin!;
-    const sbHeaders = cfg.secretKey
-      ? buildSupabaseHeaders(cfg.secretKey)
-      : buildSupabaseHeaders(authApiKey, admin.accessToken);
+    const sbHeaders = buildAdminRestHeaders(cfg, admin);
 
     try {
       const [blogsRes, leadsRes, store] = await Promise.all([
@@ -2804,7 +2818,7 @@ async function startServer() {
           { headers: sbHeaders }
         ),
         fetch(`${cfg.restUrl}/leads?order=created_at.desc&select=*`, {
-          headers: buildSupabaseHeaders(cfg.secretKey),
+          headers: sbHeaders,
         }),
         readCmsStore(),
       ]);
@@ -2869,11 +2883,8 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     await promoteDueScheduledPosts();
     const cfg = getSupabaseConfig();
-    const authApiKey = cfg.publishableKey || cfg.secretKey;
     const admin = req.blogAdmin!;
-    const sbHeaders = cfg.secretKey
-      ? buildSupabaseHeaders(cfg.secretKey)
-      : buildSupabaseHeaders(authApiKey, admin.accessToken);
+    const sbHeaders = buildAdminRestHeaders(cfg, admin);
 
     if (
       typeof req.query.website_id === 'string' &&
@@ -2930,11 +2941,8 @@ async function startServer() {
     }
 
     const cfg = getSupabaseConfig();
-    const authApiKey = cfg.publishableKey || cfg.secretKey;
     const admin = req.blogAdmin!;
-    const sbHeaders = cfg.secretKey
-      ? buildSupabaseHeaders(cfg.secretKey)
-      : buildSupabaseHeaders(authApiKey, admin.accessToken);
+    const sbHeaders = buildAdminRestHeaders(cfg, admin);
     const payload = validated.data;
 
     try {
@@ -3016,11 +3024,8 @@ async function startServer() {
       const id = sanitizeText(req.params.id, 64);
       if (!isUuid(id)) return res.status(400).json({ ok: false, error: 'Invalid blog ID.' });
       const cfg = getSupabaseConfig();
-      const authApiKey = cfg.publishableKey || cfg.secretKey;
       const admin = req.blogAdmin!;
-      const sbHeaders = cfg.secretKey
-        ? buildSupabaseHeaders(cfg.secretKey)
-        : buildSupabaseHeaders(authApiKey, admin.accessToken);
+      const sbHeaders = buildAdminRestHeaders(cfg, admin);
 
       const existingRes = await fetch(
         `${cfg.restUrl}/blog_posts?id=eq.${encodeURIComponent(id)}&website_id=eq.${encodeURIComponent(
@@ -3103,11 +3108,8 @@ async function startServer() {
     }
 
     const cfg = getSupabaseConfig();
-    const authApiKey = cfg.publishableKey || cfg.secretKey;
     const admin = req.blogAdmin!;
-    const sbHeaders = cfg.secretKey
-      ? buildSupabaseHeaders(cfg.secretKey)
-      : buildSupabaseHeaders(authApiKey, admin.accessToken);
+    const sbHeaders = buildAdminRestHeaders(cfg, admin);
     const payload = validated.data;
 
     try {
@@ -3217,11 +3219,8 @@ async function startServer() {
     }
 
     const cfg = getSupabaseConfig();
-    const authApiKey = cfg.publishableKey || cfg.secretKey;
     const admin = req.blogAdmin!;
-    const sbHeaders = cfg.secretKey
-      ? buildSupabaseHeaders(cfg.secretKey)
-      : buildSupabaseHeaders(authApiKey, admin.accessToken);
+    const sbHeaders = buildAdminRestHeaders(cfg, admin);
 
     try {
       const sbRes = await fetch(
@@ -3284,7 +3283,8 @@ async function startServer() {
   app.get('/api/admin/leads', requireBlogAdmin, async (req: AuthedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const cfg = getSupabaseConfig();
-    if (!cfg.restUrl || !cfg.secretKey) {
+    const admin = req.blogAdmin!;
+    if (!cfg.restUrl || (!cfg.secretKey && !cfg.publishableKey)) {
       return res.status(503).json({ ok: false, error: 'Supabase credentials missing.' });
     }
 
@@ -3293,7 +3293,7 @@ async function startServer() {
 
     try {
       const sbRes = await fetch(`${cfg.restUrl}/${tableName}?order=created_at.desc&select=*`, {
-        headers: buildSupabaseHeaders(cfg.secretKey),
+        headers: buildAdminRestHeaders(cfg, admin),
       });
       if (!sbRes.ok) {
         return res.status(502).json({ ok: false, error: 'Failed to retrieve leads from Supabase.' });
