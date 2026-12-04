@@ -36,6 +36,7 @@ interface RichTextEditorProps {
   value: string;
   onChange: (nextHtml: string) => void;
   onOpenMediaPicker?: (insertUrlCallback: (url: string, alt: string, title: string) => void) => void;
+  onUploadImageFile?: (file: File) => Promise<{ ok: boolean; url?: string; error?: string }>;
   defaultCourse?: string;
   onInsertFaqClick?: () => void;
   onTogglePreview?: () => void;
@@ -79,6 +80,62 @@ function escapeHtmlSafe(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+const TEXT_COLOR_PALETTE = [
+  { label: 'Default', value: 'reset', swatch: '#1e293b' },
+  { label: 'Dark Slate', value: '#0f172a', swatch: '#0f172a' },
+  { label: 'Navy Blue', value: '#13294b', swatch: '#13294b' },
+  { label: 'Crimson Red', value: '#dc2626', swatch: '#dc2626' },
+  { label: 'Royal Blue', value: '#2563eb', swatch: '#2563eb' },
+  { label: 'Emerald', value: '#059669', swatch: '#059669' },
+  { label: 'Amber', value: '#d97706', swatch: '#d97706' },
+  { label: 'Orange', value: '#ea580c', swatch: '#ea580c' },
+  { label: 'Purple', value: '#7c3aed', swatch: '#7c3aed' },
+  { label: 'Muted Gray', value: '#475569', swatch: '#475569' },
+];
+
+const HIGHLIGHT_COLOR_PALETTE = [
+  { label: 'No Highlight', value: 'transparent', swatch: '#ffffff' },
+  { label: 'Yellow', value: '#fef08a', swatch: '#fef08a' },
+  { label: 'Mint Green', value: '#bbf7d0', swatch: '#bbf7d0' },
+  { label: 'Sky Blue', value: '#bfdbfe', swatch: '#bfdbfe' },
+  { label: 'Soft Pink', value: '#fbcfe8', swatch: '#fbcfe8' },
+  { label: 'Peach', value: '#fed7aa', swatch: '#fed7aa' },
+  { label: 'Lavender', value: '#e9d5ff', swatch: '#e9d5ff' },
+];
+
+function sanitizeCssColorValue(raw: string | null): string | null {
+  if (!raw) return null;
+  const val = raw.trim();
+  if (/^#[0-9a-f]{3,8}$/i.test(val)) return val;
+  if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(val)) {
+    return val;
+  }
+  if (val.toLowerCase() === 'transparent' || /^[a-z]{3,20}$/i.test(val)) {
+    return val.toLowerCase();
+  }
+  return null;
+}
+
+function normalizeEditorUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'https://' || trimmed === 'http://') return null;
+  if (trimmed.startsWith('#') && trimmed.length > 1) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  const candidate =
+    !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/.test(trimmed)
+      ? `https://${trimmed}`
+      : trimmed;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function buildLeadFormPreviewInnerHtml(
   title: string,
   subtitle: string,
@@ -90,6 +147,13 @@ function buildLeadFormPreviewInnerHtml(
   return [
     '<div class="cms-lead-glow"></div>',
     '<div class="cms-lead-inner">',
+    '<div class="cms-lead-topbar">',
+    '<span class="cms-lead-badge">Embedded Lead Form Block (Live on Blog)</span>',
+    '<div class="cms-lead-actions">',
+    '<button type="button" data-lead-action="edit" class="cms-lead-action-btn">Edit</button>',
+    '<button type="button" data-lead-action="delete" class="cms-lead-action-btn cms-lead-action-delete">Remove</button>',
+    '</div>',
+    '</div>',
     `<p class="cms-lead-title">${safeTitle}</p>`,
     safeSubtitle ? `<p class="cms-lead-subtitle">${safeSubtitle}</p>` : '',
     '<div class="cms-lead-grid">',
@@ -109,7 +173,7 @@ export function sanitizeHtmlForEditor(rawHtml: string): string {
   if (typeof DOMParser === 'undefined') return input;
 
   const looksLikeHtml =
-    /<(p|h[1-6]|ul|ol|li|strong|b|em|i|u|s|strike|br|blockquote|div|span|a|table|img|hr|meta|html|body)\b[^>]*>/i.test(
+    /<(p|h[1-6]|ul|ol|li|strong|b|em|i|u|s|strike|font|br|blockquote|div|span|a|table|img|hr|meta|html|body)\b[^>]*>/i.test(
       input
     );
   if (!looksLikeHtml) {
@@ -147,6 +211,17 @@ export function sanitizeHtmlForEditor(rawHtml: string): string {
           tag === 'SVG'
         ) {
           el.remove();
+          continue;
+        }
+        if (tag === 'FONT') {
+          const span = doc.createElement('span');
+          const safeFontColor = sanitizeCssColorValue(el.getAttribute('color'));
+          if (safeFontColor) {
+            span.setAttribute('style', `color: ${safeFontColor}`);
+          }
+          while (el.firstChild) span.appendChild(el.firstChild);
+          el.replaceWith(span);
+          cleanNode(span);
           continue;
         }
         if (!SAFE_EDITOR_TAGS.has(tag)) {
@@ -201,12 +276,24 @@ export function sanitizeHtmlForEditor(rawHtml: string): string {
           }
           if (attrName === 'style') {
             const alignMatch = attr.value.match(/text-align\s*:\s*(left|center|right|justify)/i);
-            const colorMatch = attr.value.match(/(?:^|;)\s*color\s*:\s*(#[0-9a-f]{3,6}|rgb\([^)]+\)|[a-z]+)/i);
-            const bgMatch = attr.value.match(/background-color\s*:\s*(#[0-9a-f]{3,6}|rgb\([^)]+\)|[a-z]+)/i);
+            const colorMatch = attr.value.match(/(?:^|;)\s*color\s*:\s*([^;]+)/i);
+            const bgMatch = attr.value.match(/(?:^|;)\s*background-color\s*:\s*([^;]+)/i);
             const styles: string[] = [];
             if (alignMatch) styles.push(`text-align: ${alignMatch[1].toLowerCase()}`);
-            if (colorMatch) styles.push(`color: ${colorMatch[1]}`);
-            if (bgMatch) styles.push(`background-color: ${bgMatch[1]}`);
+            if (colorMatch) {
+              const safeColor = sanitizeCssColorValue(colorMatch[1]);
+              if (safeColor) styles.push(`color: ${safeColor}`);
+            }
+            if (bgMatch) {
+              const safeBg = sanitizeCssColorValue(bgMatch[1]);
+              if (
+                safeBg &&
+                safeBg !== 'transparent' &&
+                !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/i.test(safeBg)
+              ) {
+                styles.push(`background-color: ${safeBg}`);
+              }
+            }
             if (styles.length > 0) {
               el.setAttribute('style', styles.join('; '));
             } else {
@@ -247,24 +334,38 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   value,
   onChange,
   onOpenMediaPicker,
+  onUploadImageFile,
   defaultCourse = '',
   onInsertFaqClick,
   onTogglePreview,
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
+  const editorShellRef = useRef<HTMLDivElement>(null);
+  const linkUrlInputRef = useRef<HTMLInputElement>(null);
   const [sourceMode, setSourceMode] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [activeMenu, setActiveMenu] = useState<string | null>(null);
   const [blockType, setBlockType] = useState<'p' | 'h2' | 'h3' | 'h4'>('p');
   const [helpOpen, setHelpOpen] = useState(false);
 
+  const [textColorMenuOpen, setTextColorMenuOpen] = useState(false);
+  const [highlightMenuOpen, setHighlightMenuOpen] = useState(false);
+  const [activeTextColor, setActiveTextColor] = useState('#dc2626');
+  const [activeHighlightColor, setActiveHighlightColor] = useState('#fef08a');
+
   const [linkPromptOpen, setLinkPromptOpen] = useState(false);
+  const [linkHasSelection, setLinkHasSelection] = useState(false);
+  const [linkSelectedPreview, setLinkSelectedPreview] = useState('');
   const [linkUrlInput, setLinkUrlInput] = useState('https://');
   const [linkTextInput, setLinkTextInput] = useState('');
+  const [linkError, setLinkError] = useState('');
 
   const [imagePromptOpen, setImagePromptOpen] = useState(false);
   const [imageUrlInput, setImageUrlInput] = useState('');
   const [imageAltInput, setImageAltInput] = useState('');
+  const [imageError, setImageError] = useState('');
+  const [uploadingInlineImage, setUploadingInlineImage] = useState(false);
+  const [editorImageNotice, setEditorImageNotice] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
   const [leadFormPromptOpen, setLeadFormPromptOpen] = useState(false);
   const [leadFormTitle, setLeadFormTitle] = useState('');
@@ -273,6 +374,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const [editingLeadCardEl, setEditingLeadCardEl] = useState<HTMLElement | null>(null);
 
   const lastExternalValue = useRef<string>('');
+  const prevSourceModeRef = useRef<boolean>(false);
   const savedRangeRef = useRef<Range | null>(null);
   const wordCount = useMemo(() => countPlainWords(value), [value]);
 
@@ -282,6 +384,17 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     const range = sel.getRangeAt(0);
     if (editorRef.current.contains(range.commonAncestorContainer)) {
       savedRangeRef.current = range.cloneRange();
+      const anchorEl =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as HTMLElement)
+          : range.startContainer.parentElement;
+      const blockEl = anchorEl?.closest('h2, h3, h4, p') as HTMLElement | null;
+      if (blockEl && editorRef.current.contains(blockEl)) {
+        const tag = blockEl.tagName.toLowerCase();
+        if (tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'p') {
+          setBlockType(tag);
+        }
+      }
     }
   };
 
@@ -289,14 +402,12 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     const el = editorRef.current;
     if (!el) return;
 
-    // Ensure at least one writable <p><br></p> exists when empty
     if (!el.firstChild) {
       const p = document.createElement('p');
       p.innerHTML = '<br>';
       el.appendChild(p);
     }
 
-    // If first child is a non-editable CMS block, keep an editable paragraph before it too
     const firstEl = el.firstElementChild as HTMLElement | null;
     if (firstEl && firstEl.getAttribute('contenteditable') === 'false') {
       const pBefore = document.createElement('p');
@@ -304,7 +415,6 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       el.insertBefore(pBefore, firstEl);
     }
 
-    // If last child is a non-editable CMS block or collapsed empty <p>, ensure trailing <p><br></p>
     const lastEl = el.lastElementChild as HTMLElement | null;
     let tailP: HTMLElement | null = null;
     if (!lastEl || lastEl.getAttribute('contenteditable') === 'false') {
@@ -319,7 +429,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     }
 
     if (placeCaretAtEnd && tailP) {
-      el.focus();
+      el.focus({ preventScroll: true });
       const sel = window.getSelection();
       if (sel) {
         const range = document.createRange();
@@ -333,7 +443,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   };
 
   useEffect(() => {
-    if (!sourceMode && editorRef.current && value !== lastExternalValue.current) {
+    const returningFromSource = prevSourceModeRef.current && !sourceMode;
+    prevSourceModeRef.current = sourceMode;
+
+    if (!sourceMode && editorRef.current && (value !== lastExternalValue.current || returningFromSource)) {
       const sanitized = sanitizeHtmlForEditor(value);
       if (editorRef.current.innerHTML !== sanitized) {
         editorRef.current.innerHTML = sanitized;
@@ -350,6 +463,39 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     document.addEventListener('selectionchange', handleSelectionChange);
     return () => document.removeEventListener('selectionchange', handleSelectionChange);
   }, [sourceMode]);
+
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!editorShellRef.current?.contains(target)) {
+        setActiveMenu(null);
+        setTextColorMenuOpen(false);
+        setHighlightMenuOpen(false);
+        return;
+      }
+      if (!target?.closest('[data-rte-dropdown]')) {
+        setActiveMenu(null);
+        setTextColorMenuOpen(false);
+        setHighlightMenuOpen(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveMenu(null);
+        setTextColorMenuOpen(false);
+        setHighlightMenuOpen(false);
+        setLinkPromptOpen(false);
+        setImagePromptOpen(false);
+        setLeadFormPromptOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEscape);
+    };
+  }, []);
 
   const emitRawInput = () => {
     if (!editorRef.current) return;
@@ -375,42 +521,98 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     onChange(html);
   };
 
+  const restoreSavedSelection = (): Selection | null => {
+    const container = editorRef.current;
+    if (!container) return null;
+    container.focus({ preventScroll: true });
+    const sel = window.getSelection();
+    if (
+      savedRangeRef.current &&
+      container.contains(savedRangeRef.current.commonAncestorContainer) &&
+      (!sel || sel.rangeCount === 0 || !container.contains(sel.anchorNode))
+    ) {
+      sel?.removeAllRanges();
+      sel?.addRange(savedRangeRef.current);
+    }
+    return window.getSelection();
+  };
+
   const runExec = (cmd: string, arg?: string) => {
     setActiveMenu(null);
+    setTextColorMenuOpen(false);
+    setHighlightMenuOpen(false);
     if (sourceMode) return;
     const container = editorRef.current;
     if (!container) return;
+
+    let sel: Selection | null = null;
     if (!container.firstChild) {
       ensureEditableParagraph(true);
+      sel = window.getSelection();
     } else {
-      container.focus({ preventScroll: true });
-      const sel = window.getSelection();
-      if (
-        savedRangeRef.current &&
-        container.contains(savedRangeRef.current.commonAncestorContainer) &&
-        (!sel || sel.rangeCount === 0 || !container.contains(sel.anchorNode))
-      ) {
-        sel?.removeAllRanges();
-        sel?.addRange(savedRangeRef.current);
+      sel = restoreSavedSelection();
+    }
+
+    if (cmd === 'unlink' && sel && sel.rangeCount > 0 && sel.isCollapsed) {
+      const node = sel.anchorNode;
+      const anchorEl =
+        (node?.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement) : node?.parentElement)?.closest(
+          'a'
+        ) as HTMLElement | null;
+      if (anchorEl && container.contains(anchorEl)) {
+        const r = document.createRange();
+        r.selectNodeContents(anchorEl);
+        sel.removeAllRanges();
+        sel.addRange(r);
       }
     }
-    document.execCommand(cmd, false, arg);
+
+    const useCssStyle = cmd === 'foreColor' || cmd === 'hiliteColor';
+    if (useCssStyle) {
+      try {
+        document.execCommand('styleWithCSS', false, 'true');
+      } catch {
+        // Ignore unsupported styleWithCSS
+      }
+    }
+
+    let execArg = arg;
+    if (cmd === 'formatBlock' && arg && !arg.startsWith('<')) {
+      execArg = `<${arg}>`;
+    }
+    if (cmd === 'foreColor' && arg === 'reset') {
+      execArg = '#1e293b';
+    }
+
+    document.execCommand(cmd, false, execArg);
+
+    if (useCssStyle) {
+      try {
+        document.execCommand('styleWithCSS', false, 'false');
+      } catch {
+        // Ignore
+      }
+    }
+
     captureEditorSelection();
     emitChange();
   };
 
   const insertHtmlAtCursor = (snippet: string) => {
     setActiveMenu(null);
+    setTextColorMenuOpen(false);
+    setHighlightMenuOpen(false);
     if (sourceMode) {
       onChange(`${value}\n${snippet}`);
       return;
     }
     const container = editorRef.current;
     if (!container) return;
-    container.focus();
-    const sel = window.getSelection();
+    const sel = restoreSavedSelection();
     const range =
-      savedRangeRef.current && container.contains(savedRangeRef.current.commonAncestorContainer)
+      sel && sel.rangeCount > 0 && container.contains(sel.getRangeAt(0).commonAncestorContainer)
+        ? sel.getRangeAt(0)
+        : savedRangeRef.current && container.contains(savedRangeRef.current.commonAncestorContainer)
         ? savedRangeRef.current
         : null;
 
@@ -433,13 +635,101 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     emitChange();
   };
 
+  const insertBlockAtCursor = (blockHtml: string) => {
+    setActiveMenu(null);
+    setTextColorMenuOpen(false);
+    setHighlightMenuOpen(false);
+    if (sourceMode) {
+      onChange(`${value}\n${blockHtml}`);
+      return;
+    }
+    const container = editorRef.current;
+    if (!container) return;
+    const sel = restoreSavedSelection();
+    const range =
+      sel && sel.rangeCount > 0 && container.contains(sel.getRangeAt(0).commonAncestorContainer)
+        ? sel.getRangeAt(0)
+        : savedRangeRef.current && container.contains(savedRangeRef.current.commonAncestorContainer)
+        ? savedRangeRef.current
+        : null;
+
+    const temp = document.createElement('div');
+    temp.innerHTML = blockHtml;
+    const nodes = Array.from(temp.childNodes);
+    const frag = document.createDocumentFragment();
+    let lastInserted: ChildNode | null = null;
+    for (const n of nodes) {
+      lastInserted = n;
+      frag.appendChild(n);
+    }
+
+    if (range && sel) {
+      if (!range.collapsed) {
+        range.deleteContents();
+      }
+      const startEl =
+        range.startContainer.nodeType === Node.ELEMENT_NODE
+          ? (range.startContainer as HTMLElement)
+          : range.startContainer.parentElement;
+      const topBlock = startEl?.closest('p, h1, h2, h3, h4, blockquote, ul, ol, table, [data-cms-block]') as HTMLElement | null;
+      if (topBlock && topBlock.parentNode === container) {
+        topBlock.after(frag);
+      } else {
+        container.appendChild(frag);
+      }
+    } else {
+      container.appendChild(frag);
+    }
+
+    ensureEditableParagraph(false);
+    if (sel && lastInserted && container.contains(lastInserted)) {
+      const targetCaretEl =
+        lastInserted.nextSibling instanceof HTMLElement
+          ? lastInserted.nextSibling
+          : (container.lastElementChild as HTMLElement | null);
+      if (targetCaretEl) {
+        const after = document.createRange();
+        after.selectNodeContents(targetCaretEl);
+        after.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(after);
+        savedRangeRef.current = after;
+      }
+    }
+    emitChange();
+  };
+
   const handleInsertTable = () => {
     const tableHtml = `<table><thead><tr><th>Parameter</th><th>Details</th><th>Eligibility / Highlight</th></tr></thead><tbody><tr><td>Duration</td><td>2 Years (4 Semesters)</td><td>UGC-Entitled</td></tr><tr><td>Learning Mode</td><td>100% Online Live + Recorded</td><td>Zero-Cost EMI Available</td></tr></tbody></table><p><br></p>`;
-    insertHtmlAtCursor(tableHtml);
+    insertBlockAtCursor(tableHtml);
+  };
+
+  const openLeadFormModal = (existingCard: HTMLElement | null = null) => {
+    captureEditorSelection();
+    setActiveMenu(null);
+    setTextColorMenuOpen(false);
+    setHighlightMenuOpen(false);
+    setLinkPromptOpen(false);
+    setImagePromptOpen(false);
+    if (existingCard) {
+      setEditingLeadCardEl(existingCard);
+      setLeadFormTitle(existingCard.getAttribute('data-form-title') || '');
+      setLeadFormSubtitle(existingCard.getAttribute('data-form-subtitle') || '');
+      setLeadFormButtonText(existingCard.getAttribute('data-button-text') || '');
+    } else {
+      setEditingLeadCardEl(null);
+      setLeadFormTitle('');
+      setLeadFormSubtitle('');
+      setLeadFormButtonText('');
+    }
+    setLeadFormPromptOpen(true);
   };
 
   const handleInsertLeadForm = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
     if (!leadFormPromptOpen) return;
     const cleanTitle = leadFormTitle.trim() || 'Get Free Counseling';
     const cleanSubtitle = leadFormSubtitle.trim();
@@ -451,7 +741,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     const existingBlock =
       editingLeadCardEl && editorRef.current?.contains(editingLeadCardEl)
         ? editingLeadCardEl
-        : (editorRef.current?.querySelector('[data-cms-block="lead-form"]') as HTMLElement | null);
+        : null;
 
     setEditingLeadCardEl(null);
     setLeadFormPromptOpen(false);
@@ -478,38 +768,183 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     } else {
       const innerPreview = buildLeadFormPreviewInnerHtml(cleanTitle, cleanSubtitle, cleanButton);
       const html = `<div data-cms-block="lead-form" data-form-title="${safeTitle}" data-form-subtitle="${safeSubtitle}" data-button-text="${safeButton}" data-course="${safeCourse}" contenteditable="false" class="cms-lead-card">${innerPreview}</div><p><br></p>`;
-      insertHtmlAtCursor(html);
-      ensureEditableParagraph(true);
+      insertBlockAtCursor(html);
+    }
+  };
+
+  const openLinkPrompt = () => {
+    captureEditorSelection();
+    setActiveMenu(null);
+    setTextColorMenuOpen(false);
+    setHighlightMenuOpen(false);
+    setImagePromptOpen(false);
+    setLeadFormPromptOpen(false);
+    setLinkError('');
+
+    const container = editorRef.current;
+    const sel = window.getSelection();
+    const activeRange =
+      sel && sel.rangeCount > 0 && container?.contains(sel.getRangeAt(0).commonAncestorContainer)
+        ? sel.getRangeAt(0)
+        : savedRangeRef.current && container?.contains(savedRangeRef.current.commonAncestorContainer)
+        ? savedRangeRef.current
+        : null;
+
+    const selectedText = activeRange && !activeRange.collapsed ? activeRange.toString().trim() : '';
+    const anchorNode = activeRange?.startContainer;
+    const enclosingAnchor =
+      (anchorNode?.nodeType === Node.ELEMENT_NODE
+        ? (anchorNode as HTMLElement)
+        : anchorNode?.parentElement)?.closest('a') as HTMLAnchorElement | null;
+
+    setLinkHasSelection(Boolean(selectedText));
+    setLinkSelectedPreview(selectedText);
+    setLinkTextInput(selectedText || enclosingAnchor?.textContent?.trim() || '');
+    setLinkUrlInput(enclosingAnchor?.getAttribute('href') || 'https://');
+    setLinkPromptOpen(true);
+
+    setTimeout(() => {
+      linkUrlInputRef.current?.focus();
+      linkUrlInputRef.current?.select();
+    }, 20);
+  };
+
+  const insertUploadedImage = (url: string, alt: string, title: string) => {
+    const safeUrl = escapeHtmlSafe(url);
+    const safeAlt = escapeHtmlSafe(alt || UNIVERSITY_BRAND.universityName);
+    const safeTitle = escapeHtmlSafe(title || alt || UNIVERSITY_BRAND.universityName);
+    insertBlockAtCursor(`<p><img src="${safeUrl}" alt="${safeAlt}" title="${safeTitle}" /></p><p><br></p>`);
+  };
+
+  const handleInlineImageFileUpload = async (file: File) => {
+    if (!onUploadImageFile) {
+      setEditorImageNotice({
+        type: 'err',
+        msg: 'Use the Image button in the toolbar to upload and insert images.',
+      });
+      return;
+    }
+    setEditorImageNotice(null);
+    setUploadingInlineImage(true);
+    try {
+      const result = await onUploadImageFile(file);
+      if (!result.ok || !result.url) {
+        setEditorImageNotice({ type: 'err', msg: result.error || 'Could not upload image.' });
+        return;
+      }
+      const cleanName = (file.name || '').replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+      insertUploadedImage(
+        result.url,
+        cleanName || UNIVERSITY_BRAND.universityName,
+        cleanName || UNIVERSITY_BRAND.universityName
+      );
+      setEditorImageNotice({ type: 'ok', msg: 'Image uploaded and inserted into article.' });
+      setTimeout(() => setEditorImageNotice(null), 3000);
+    } finally {
+      setUploadingInlineImage(false);
+    }
+  };
+
+  const openImagePromptOrPicker = () => {
+    captureEditorSelection();
+    setActiveMenu(null);
+    setTextColorMenuOpen(false);
+    setHighlightMenuOpen(false);
+    setEditorImageNotice(null);
+    if (onOpenMediaPicker) {
+      onOpenMediaPicker((url, alt, title) => {
+        insertUploadedImage(url, alt, title);
+      });
+    } else {
+      setImageError('');
+      setImagePromptOpen((v) => !v);
+      setLinkPromptOpen(false);
+      setLeadFormPromptOpen(false);
     }
   };
 
   const handleInsertLink = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanUrl = linkUrlInput.trim();
-    if (!(/^https?:\/\//i.test(cleanUrl) || (cleanUrl.startsWith('/') && !cleanUrl.startsWith('//')))) {
+    const normalizedUrl = normalizeEditorUrl(linkUrlInput);
+    if (!normalizedUrl) {
+      setLinkError('Please enter a valid URL (e.g. https://amityonline.com or /blogs/...).');
       return;
     }
-    const text = escapeHtmlSafe(linkTextInput.trim() || cleanUrl);
-    insertHtmlAtCursor(`<a href="${escapeHtmlSafe(cleanUrl)}">${text}</a>`);
+
+    setLinkError('');
+
+    if (sourceMode) {
+      const text = escapeHtmlSafe(linkTextInput.trim() || normalizedUrl);
+      onChange(`${value}\n<a href="${escapeHtmlSafe(normalizedUrl)}">${text}</a>`);
+      setLinkPromptOpen(false);
+      setLinkHasSelection(false);
+      setLinkSelectedPreview('');
+      setLinkUrlInput('https://');
+      setLinkTextInput('');
+      return;
+    }
+
+    const container = editorRef.current;
+    if (linkHasSelection && container) {
+      const sel = restoreSavedSelection();
+      const range =
+        sel && sel.rangeCount > 0 && container.contains(sel.getRangeAt(0).commonAncestorContainer)
+          ? sel.getRangeAt(0)
+          : null;
+      if (range && !range.collapsed) {
+        document.execCommand('createLink', false, normalizedUrl);
+        captureEditorSelection();
+        emitChange();
+        setLinkPromptOpen(false);
+        setLinkHasSelection(false);
+        setLinkSelectedPreview('');
+        setLinkUrlInput('https://');
+        setLinkTextInput('');
+        return;
+      }
+    }
+
+    const text = escapeHtmlSafe(linkTextInput.trim() || normalizedUrl);
+    insertHtmlAtCursor(`<a href="${escapeHtmlSafe(normalizedUrl)}">${text}</a>`);
     setLinkPromptOpen(false);
+    setLinkHasSelection(false);
+    setLinkSelectedPreview('');
     setLinkUrlInput('https://');
     setLinkTextInput('');
   };
 
   const handleInsertImageUrl = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanSrc = imageUrlInput.trim();
-    if (!(/^https?:\/\//i.test(cleanSrc) || (cleanSrc.startsWith('/') && !cleanSrc.startsWith('//')))) {
+    const normalizedSrc = normalizeEditorUrl(imageUrlInput);
+    if (!normalizedSrc || normalizedSrc.startsWith('#')) {
+      setImageError('Please enter a valid image URL (https://... or /blog-images/...).');
       return;
     }
-    const alt = escapeHtmlSafe(imageAltInput.trim() || UNIVERSITY_BRAND.universityName);
-    insertHtmlAtCursor(`<img src="${escapeHtmlSafe(cleanSrc)}" alt="${alt}" title="${alt}" /><p><br></p>`);
+    setImageError('');
+    const alt = imageAltInput.trim() || UNIVERSITY_BRAND.universityName;
+    insertUploadedImage(normalizedSrc, alt, alt);
     setImagePromptOpen(false);
     setImageUrlInput('');
     setImageAltInput('');
   };
 
   const handlePaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
+    const pastedFiles = Array.from(e.clipboardData.files || []);
+    const pastedImageFromFiles = pastedFiles.find(
+      (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(f.name)
+    );
+    const pastedImageItem =
+      !pastedImageFromFiles && e.clipboardData.items
+        ? Array.from(e.clipboardData.items).find((item) => item.kind === 'file' && item.type.startsWith('image/'))
+        : undefined;
+    const imageFile = pastedImageFromFiles || pastedImageItem?.getAsFile() || null;
+
+    if (imageFile) {
+      e.preventDefault();
+      void handleInlineImageFileUpload(imageFile);
+      return;
+    }
+
     e.preventDefault();
     const htmlData = e.clipboardData.getData('text/html');
     const textData = e.clipboardData.getData('text/plain');
@@ -527,6 +962,18 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     emitChange();
   };
 
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    const droppedFiles = Array.from(e.dataTransfer?.files || []);
+    const imageFile = droppedFiles.find(
+      (f) => f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(f.name)
+    );
+    if (imageFile) {
+      e.preventDefault();
+      e.stopPropagation();
+      void handleInlineImageFileUpload(imageFile);
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.altKey && e.key === '0') {
       e.preventDefault();
@@ -540,7 +987,14 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const menuDefs: Record<string, Array<{ label: string; action: () => void }>> = {
     File: [
       { label: 'Preview Article', action: () => onTogglePreview?.() },
-      { label: 'Clear All Content', action: () => onChange('') },
+      {
+        label: 'Clear All Content',
+        action: () => {
+          savedRangeRef.current = null;
+          setBlockType('p');
+          onChange('');
+        },
+      },
     ],
     Edit: [
       { label: 'Undo', action: () => runExec('undo') },
@@ -552,21 +1006,14 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       { label: fullscreen ? 'Exit Fullscreen' : 'Fullscreen Editor', action: () => setFullscreen((v) => !v) },
     ],
     Insert: [
-      { label: 'Insert Link', action: () => setLinkPromptOpen(true) },
-      { label: 'Insert Image', action: () => setImagePromptOpen(true) },
+      { label: 'Insert Link', action: openLinkPrompt },
+      { label: 'Insert Image', action: openImagePromptOrPicker },
       { label: 'Insert Table', action: handleInsertTable },
       {
         label: 'Insert Apply Now Lead Form',
-        action: () => {
-          captureEditorSelection();
-          setEditingLeadCardEl(null);
-          setLeadFormTitle('');
-          setLeadFormSubtitle('');
-          setLeadFormButtonText('');
-          setLeadFormPromptOpen(true);
-        },
+        action: () => openLeadFormModal(null),
       },
-      { label: 'Insert Horizontal Line', action: () => insertHtmlAtCursor('<hr /><p><br></p>') },
+      { label: 'Insert Horizontal Line', action: () => insertBlockAtCursor('<hr /><p><br></p>') },
     ],
     Format: [
       { label: 'Bold', action: () => runExec('bold') },
@@ -587,6 +1034,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
   return (
     <div
+      ref={editorShellRef}
       className={`border border-gray-200 rounded-xl bg-white shadow-2xs ${
         fullscreen ? 'fixed inset-4 z-50 flex flex-col shadow-2xl overflow-hidden' : ''
       }`}
@@ -595,11 +1043,15 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       <div className="bg-white border-b border-gray-100 rounded-t-xl px-3 py-1.5 flex items-center justify-between gap-2 relative select-none">
         <div className="flex flex-wrap items-center gap-0.5 text-xs text-slate-700 font-medium">
           {Object.keys(menuDefs).map((menuName) => (
-            <div key={menuName} className="relative">
+            <div key={menuName} className="relative" data-rte-dropdown>
               <button
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setActiveMenu((prev) => (prev === menuName ? null : menuName))}
+                onClick={() => {
+                  setTextColorMenuOpen(false);
+                  setHighlightMenuOpen(false);
+                  setActiveMenu((prev) => (prev === menuName ? null : menuName));
+                }}
                 className={`px-2.5 py-1 rounded hover:bg-slate-100 cursor-pointer transition-colors ${
                   activeMenu === menuName ? 'bg-slate-100 text-slate-900' : ''
                 }`}
@@ -692,26 +1144,153 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
         <span className="w-px h-5 bg-gray-200 mx-1" aria-hidden="true" />
 
-        <button
-          type="button"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => runExec('foreColor', '#dc2626')}
-          className={`${iconBtnClass} gap-0.5`}
-          title="Highlight Text Color"
-        >
-          <Baseline className="w-4 h-4" />
-          <ChevronDown className="w-3 h-3 text-slate-400" />
-        </button>
-        <button
-          type="button"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={() => runExec('hiliteColor', '#fef08a')}
-          className={`${iconBtnClass} gap-0.5`}
-          title="Background Highlight"
-        >
-          <Highlighter className="w-4 h-4" />
-          <ChevronDown className="w-3 h-3 text-slate-400" />
-        </button>
+        {/* Text Color Picker Dropdown */}
+        <div className="relative flex items-center" data-rte-dropdown>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => runExec('foreColor', activeTextColor)}
+            className={`${iconBtnClass} pr-1 rounded-r-none`}
+            title="Apply Text Color"
+          >
+            <span className="flex flex-col items-center leading-none">
+              <Baseline className="w-4 h-4" />
+              <span
+                className="w-4 h-0.5 rounded-full mt-0.5"
+                style={{ backgroundColor: activeTextColor === 'reset' ? '#1e293b' : activeTextColor }}
+              />
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="Choose text color"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              captureEditorSelection();
+              setActiveMenu(null);
+              setHighlightMenuOpen(false);
+              setTextColorMenuOpen((v) => !v);
+            }}
+            className="px-0.5 py-1.5 rounded-r-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer inline-flex items-center"
+            title="Choose Text Color"
+          >
+            <ChevronDown className="w-3 h-3" />
+          </button>
+
+          {textColorMenuOpen && (
+            <div className="absolute left-0 top-full mt-1.5 w-52 bg-white border border-gray-200 rounded-xl shadow-xl p-2.5 z-30 space-y-2">
+              <p className="text-[11px] font-semibold text-slate-600">Text Color</p>
+              <div className="grid grid-cols-5 gap-1.5">
+                {TEXT_COLOR_PALETTE.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    title={c.label}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setActiveTextColor(c.value);
+                      runExec('foreColor', c.value);
+                    }}
+                    className={`w-7 h-7 rounded-lg border cursor-pointer flex items-center justify-center transition-transform hover:scale-105 ${
+                      activeTextColor === c.value ? 'ring-2 ring-[#13294b] border-white' : 'border-gray-200'
+                    }`}
+                    style={{ backgroundColor: c.swatch }}
+                  >
+                    {c.value === 'reset' && <span className="text-[9px] font-bold text-white">A</span>}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-gray-100 text-[11px]">
+                <label className="inline-flex items-center gap-1.5 text-slate-600 font-medium cursor-pointer">
+                  <input
+                    type="color"
+                    value={activeTextColor === 'reset' ? '#1e293b' : activeTextColor}
+                    onChange={(e) => {
+                      const chosen = e.target.value;
+                      setActiveTextColor(chosen);
+                      runExec('foreColor', chosen);
+                    }}
+                    className="w-5 h-5 border-0 p-0 bg-transparent cursor-pointer"
+                  />
+                  <span>Custom Color</span>
+                </label>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setActiveTextColor('reset');
+                    runExec('foreColor', 'reset');
+                  }}
+                  className="text-slate-500 hover:text-slate-900 font-semibold cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Highlight Color Picker Dropdown */}
+        <div className="relative flex items-center" data-rte-dropdown>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => runExec('hiliteColor', activeHighlightColor)}
+            className={`${iconBtnClass} pr-1 rounded-r-none`}
+            title="Apply Background Highlight"
+          >
+            <span className="flex flex-col items-center leading-none">
+              <Highlighter className="w-4 h-4" />
+              <span
+                className="w-4 h-0.5 rounded-full mt-0.5 border border-gray-300"
+                style={{ backgroundColor: activeHighlightColor }}
+              />
+            </span>
+          </button>
+          <button
+            type="button"
+            aria-label="Choose highlight color"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              captureEditorSelection();
+              setActiveMenu(null);
+              setTextColorMenuOpen(false);
+              setHighlightMenuOpen((v) => !v);
+            }}
+            className="px-0.5 py-1.5 rounded-r-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 cursor-pointer inline-flex items-center"
+            title="Choose Background Highlight"
+          >
+            <ChevronDown className="w-3 h-3" />
+          </button>
+
+          {highlightMenuOpen && (
+            <div className="absolute left-0 top-full mt-1.5 w-48 bg-white border border-gray-200 rounded-xl shadow-xl p-2.5 z-30 space-y-2">
+              <p className="text-[11px] font-semibold text-slate-600">Highlight Color</p>
+              <div className="grid grid-cols-4 gap-1.5">
+                {HIGHLIGHT_COLOR_PALETTE.map((c) => (
+                  <button
+                    key={c.value}
+                    type="button"
+                    title={c.label}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setActiveHighlightColor(c.value);
+                      runExec('hiliteColor', c.value);
+                    }}
+                    className={`w-7 h-7 rounded-lg border cursor-pointer flex items-center justify-center transition-transform hover:scale-105 ${
+                      activeHighlightColor === c.value ? 'ring-2 ring-[#13294b] border-white' : 'border-gray-300'
+                    }`}
+                    style={{ backgroundColor: c.swatch }}
+                  >
+                    {c.value === 'transparent' && (
+                      <span className="text-[10px] font-bold text-slate-500">✕</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
 
         <span className="w-px h-5 bg-gray-200 mx-1" aria-hidden="true" />
 
@@ -734,21 +1313,19 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => runExec('insertUnorderedList')}
-          className={`${iconBtnClass} gap-0.5`}
+          className={iconBtnClass}
           title="Bullet List"
         >
           <List className="w-4 h-4" />
-          <ChevronDown className="w-3 h-3 text-slate-400" />
         </button>
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => runExec('insertOrderedList')}
-          className={`${iconBtnClass} gap-0.5`}
+          className={iconBtnClass}
           title="Numbered List"
         >
           <ListOrdered className="w-4 h-4" />
-          <ChevronDown className="w-3 h-3 text-slate-400" />
         </button>
 
         <span className="w-px h-5 bg-gray-200 mx-1" aria-hidden="true" />
@@ -767,12 +1344,13 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
-            captureEditorSelection();
-            setLinkPromptOpen((v) => !v);
-            setImagePromptOpen(false);
-            setLeadFormPromptOpen(false);
+            if (linkPromptOpen) {
+              setLinkPromptOpen(false);
+            } else {
+              openLinkPrompt();
+            }
           }}
-          className={iconBtnClass}
+          className={`${iconBtnClass} ${linkPromptOpen ? 'bg-slate-100 text-slate-900' : ''}`}
           title="Insert Link"
         >
           <Link2 className="w-4 h-4" />
@@ -784,20 +1362,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            captureEditorSelection();
-            if (onOpenMediaPicker) {
-              onOpenMediaPicker((url, alt, title) => {
-                insertHtmlAtCursor(
-                  `<img src="${url.replace(/"/g, '')}" alt="${(alt || UNIVERSITY_BRAND.universityName).replace(/"/g, '')}" title="${(title || '').replace(/"/g, '')}" /><p><br></p>`
-                );
-              });
-            } else {
-              setImagePromptOpen((v) => !v);
-              setLinkPromptOpen(false);
-              setLeadFormPromptOpen(false);
-            }
-          }}
+          onClick={openImagePromptOrPicker}
           className={iconBtnClass}
           title="Insert Image"
         >
@@ -808,11 +1373,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           type="button"
           onMouseDown={(e) => e.preventDefault()}
           onClick={handleInsertTable}
-          className={`${iconBtnClass} gap-0.5`}
+          className={iconBtnClass}
           title="Insert Table"
         >
           <TableIcon className="w-4 h-4" />
-          <ChevronDown className="w-3 h-3 text-slate-400" />
         </button>
 
         <span className="w-px h-5 bg-gray-200 mx-1" aria-hidden="true" />
@@ -825,7 +1389,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             if (onInsertFaqClick) {
               onInsertFaqClick();
             } else {
-              insertHtmlAtCursor(
+              insertBlockAtCursor(
                 `<h3>Frequently Asked Questions</h3><p><strong>Q: Is this online degree UGC-entitled?</strong><br>Yes, all online degree programs are 100% UGC-entitled.</p><p><br></p>`
               );
             }
@@ -840,16 +1404,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => {
-            captureEditorSelection();
-            setEditingLeadCardEl(null);
-            setLeadFormTitle('');
-            setLeadFormSubtitle('');
-            setLeadFormButtonText('');
-            setLeadFormPromptOpen(true);
-            setLinkPromptOpen(false);
-            setImagePromptOpen(false);
-          }}
+          onClick={() => openLeadFormModal(null)}
           className="px-2.5 py-1 rounded-md text-xs font-medium text-slate-700 hover:bg-slate-100 hover:text-slate-900 inline-flex items-center gap-1.5 cursor-pointer"
           title="Insert Lead Capture Form"
         >
@@ -902,64 +1457,89 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       {linkPromptOpen && (
         <form
           onSubmit={handleInsertLink}
-          className="bg-slate-50 border-b border-gray-200 px-3 py-2.5 flex flex-wrap items-center gap-2 text-xs"
+          className="bg-slate-50 border-b border-gray-200 px-3 py-2.5 space-y-1.5 text-xs"
         >
-          <input
-            type="text"
-            placeholder="Anchor text"
-            value={linkTextInput}
-            onChange={(e) => setLinkTextInput(e.target.value)}
-            className="border border-gray-300 bg-white rounded-lg px-2.5 py-1.5 text-xs"
-          />
-          <input
-            type="text"
-            placeholder="https://... or /blogs/..."
-            value={linkUrlInput}
-            onChange={(e) => setLinkUrlInput(e.target.value)}
-            className="border border-gray-300 bg-white rounded-lg px-2.5 py-1.5 text-xs flex-1 min-w-[180px]"
-          />
-          <button type="submit" className="px-3 py-1.5 rounded-lg bg-[#dc2626] text-white font-semibold cursor-pointer">
-            Insert Link
-          </button>
-          <button
-            type="button"
-            onClick={() => setLinkPromptOpen(false)}
-            className="px-2 py-1 text-slate-600 cursor-pointer"
-          >
-            Cancel
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {linkHasSelection ? (
+              <span className="px-2.5 py-1 rounded-md bg-white border border-gray-200 text-slate-700 font-medium max-w-[240px] truncate">
+                Text: &ldquo;{linkSelectedPreview}&rdquo;
+              </span>
+            ) : (
+              <input
+                type="text"
+                placeholder="Link text (e.g. Apply Now)"
+                value={linkTextInput}
+                onChange={(e) => setLinkTextInput(e.target.value)}
+                className="border border-gray-300 bg-white rounded-lg px-2.5 py-1.5 text-xs"
+              />
+            )}
+            <input
+              ref={linkUrlInputRef}
+              type="text"
+              placeholder="Paste URL (https://... or /programs/mba/)"
+              value={linkUrlInput}
+              onChange={(e) => {
+                setLinkUrlInput(e.target.value);
+                if (linkError) setLinkError('');
+              }}
+              className="border border-gray-300 bg-white rounded-lg px-2.5 py-1.5 text-xs flex-1 min-w-[200px] focus:outline-none focus:border-[#13294b]"
+            />
+            <button type="submit" className="px-3 py-1.5 rounded-lg bg-[#dc2626] text-white font-semibold cursor-pointer">
+              {linkHasSelection ? 'Apply Link' : 'Insert Link'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setLinkPromptOpen(false);
+                setLinkError('');
+              }}
+              className="px-2 py-1 text-slate-600 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+          {linkError && <p className="text-[11px] text-red-600 font-medium">{linkError}</p>}
         </form>
       )}
 
       {imagePromptOpen && (
         <form
           onSubmit={handleInsertImageUrl}
-          className="bg-slate-50 border-b border-gray-200 px-3 py-2.5 flex flex-wrap items-center gap-2 text-xs"
+          className="bg-slate-50 border-b border-gray-200 px-3 py-2.5 space-y-1.5 text-xs"
         >
-          <input
-            type="text"
-            placeholder="Image URL (https:// or /blog-images/...)"
-            value={imageUrlInput}
-            onChange={(e) => setImageUrlInput(e.target.value)}
-            className="border border-gray-300 bg-white rounded-lg px-2.5 py-1.5 text-xs flex-1 min-w-[180px]"
-          />
-          <input
-            type="text"
-            placeholder="Alt text"
-            value={imageAltInput}
-            onChange={(e) => setImageAltInput(e.target.value)}
-            className="border border-gray-300 bg-white rounded-lg px-2.5 py-1.5 text-xs"
-          />
-          <button type="submit" className="px-3 py-1.5 rounded-lg bg-[#dc2626] text-white font-semibold cursor-pointer">
-            Insert Image
-          </button>
-          <button
-            type="button"
-            onClick={() => setImagePromptOpen(false)}
-            className="px-2 py-1 text-slate-600 cursor-pointer"
-          >
-            Cancel
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              placeholder="Image URL (https:// or /blog-images/...)"
+              value={imageUrlInput}
+              onChange={(e) => {
+                setImageUrlInput(e.target.value);
+                if (imageError) setImageError('');
+              }}
+              className="border border-gray-300 bg-white rounded-lg px-2.5 py-1.5 text-xs flex-1 min-w-[180px]"
+            />
+            <input
+              type="text"
+              placeholder="Alt text"
+              value={imageAltInput}
+              onChange={(e) => setImageAltInput(e.target.value)}
+              className="border border-gray-300 bg-white rounded-lg px-2.5 py-1.5 text-xs"
+            />
+            <button type="submit" className="px-3 py-1.5 rounded-lg bg-[#dc2626] text-white font-semibold cursor-pointer">
+              Insert Image
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setImagePromptOpen(false);
+                setImageError('');
+              }}
+              className="px-2 py-1 text-slate-600 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+          {imageError && <p className="text-[11px] text-red-600 font-medium">{imageError}</p>}
         </form>
       )}
 
@@ -1075,6 +1655,31 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         </div>
       )}
 
+      {(uploadingInlineImage || editorImageNotice) && (
+        <div
+          className={`border-b px-3.5 py-2 text-xs flex items-center justify-between gap-3 ${
+            uploadingInlineImage
+              ? 'bg-blue-50 border-blue-200 text-blue-800'
+              : editorImageNotice?.type === 'ok'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-700'
+          }`}
+        >
+          <span>
+            {uploadingInlineImage ? 'Uploading image to Supabase Storage...' : editorImageNotice?.msg}
+          </span>
+          {!uploadingInlineImage && (
+            <button
+              type="button"
+              onClick={() => setEditorImageNotice(null)}
+              className="font-semibold underline cursor-pointer"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Editor Canvas */}
       {sourceMode ? (
         <textarea
@@ -1097,10 +1702,22 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           data-placeholder="Write your blog content here... Click anywhere to start typing."
           onMouseDown={() => {
             if (activeMenu) setActiveMenu(null);
+            if (textColorMenuOpen) setTextColorMenuOpen(false);
+            if (highlightMenuOpen) setHighlightMenuOpen(false);
           }}
           onClick={(e) => {
             const target = e.target as HTMLElement | null;
-            if (target?.closest('[data-cms-block="lead-form"]')) {
+            const leadCard = target?.closest('[data-cms-block="lead-form"]') as HTMLElement | null;
+            if (leadCard) {
+              const actionBtn = target?.closest('[data-lead-action]') as HTMLElement | null;
+              const action = actionBtn?.getAttribute('data-lead-action');
+              if (action === 'delete') {
+                leadCard.remove();
+                ensureEditableParagraph(false);
+                emitChange();
+                return;
+              }
+              openLeadFormModal(leadCard);
               return;
             }
             const sel = window.getSelection();
@@ -1141,17 +1758,19 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           onKeyUp={captureEditorSelection}
           onBlur={emitChange}
           onPaste={handlePaste}
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes('Files')) {
+              e.preventDefault();
+            }
+          }}
+          onDrop={handleDrop}
           onKeyDown={handleKeyDown}
           onDoubleClick={(e) => {
             const target = (e.target as HTMLElement)?.closest(
               '[data-cms-block="lead-form"]'
             ) as HTMLElement | null;
             if (target) {
-              setEditingLeadCardEl(target);
-              setLeadFormTitle(target.getAttribute('data-form-title') || '');
-              setLeadFormSubtitle(target.getAttribute('data-form-subtitle') || '');
-              setLeadFormButtonText(target.getAttribute('data-button-text') || '');
-              setLeadFormPromptOpen(true);
+              openLeadFormModal(target);
             }
           }}
           className={`cms-editor-surface select-text ${

@@ -43,11 +43,28 @@ export const BlogLeadFormCard: React.FC<BlogLeadFormCardProps> = ({
     if (matched) setCourse(matched);
   }, [defaultCourse]);
 
+  const normalizeIndianPhone = (raw: string): string => {
+    const digits = raw.replace(/[^0-9]/g, '');
+    if (digits.length === 12 && digits.startsWith('91')) {
+      return digits.slice(2);
+    }
+    if (digits.length === 11 && digits.startsWith('0')) {
+      return digits.slice(1);
+    }
+    return digits;
+  };
+
   const handlePhoneChange = (raw: string) => {
     const digits = raw.replace(/[^0-9]/g, '');
-    // Strip leading country code 91 if pasted as 12-digit Indian number
-    const clean = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits;
-    setPhone(clean.slice(0, 10));
+    if (digits.length === 12 && digits.startsWith('91')) {
+      setPhone(digits.slice(2));
+      return;
+    }
+    if (digits.length === 11 && digits.startsWith('0')) {
+      setPhone(digits.slice(1));
+      return;
+    }
+    setPhone(digits.slice(0, 12));
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -56,7 +73,7 @@ export const BlogLeadFormCard: React.FC<BlogLeadFormCardProps> = ({
 
     const cleanName = name.trim();
     const cleanEmail = email.trim();
-    const cleanPhone = phone.replace(/[^0-9]/g, '');
+    const cleanPhone = normalizeIndianPhone(phone);
 
     if (cleanName.length < 2) {
       setError('Please enter your full name.');

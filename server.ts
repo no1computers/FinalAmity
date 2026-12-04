@@ -664,9 +664,9 @@ async function readCmsStore(): Promise<CmsStoreData> {
 
 async function writeCmsStoreDirect(data: CmsStoreData): Promise<void> {
   const cfg = getSupabaseConfig();
-  if (!cfg.storageUrl || !cfg.secretKey) return;
+  if (!cfg.storageUrl || !hasTrueSecretKey(cfg)) return;
   await ensureCmsMetaBucket();
-  await fetch(`${cfg.storageUrl}/object/${CMS_META_BUCKET}/${CMS_META_OBJECT}`, {
+  const res = await fetch(`${cfg.storageUrl}/object/${CMS_META_BUCKET}/${CMS_META_OBJECT}`, {
     method: 'POST',
     headers: {
       apikey: cfg.secretKey,
@@ -676,6 +676,9 @@ async function writeCmsStoreDirect(data: CmsStoreData): Promise<void> {
     },
     body: JSON.stringify(data),
   });
+  if (!res.ok) {
+    console.error(`Failed to persist cms-data.json (${res.status})`);
+  }
 }
 
 async function mutateCmsStore<T>(fn: (store: CmsStoreData) => Promise<T> | T): Promise<T> {
@@ -1162,7 +1165,7 @@ function validateBlogMutation(
   }
 
   const meta_title = sanitizeText(body.meta_title, 100) || title.slice(0, 60);
-  const meta_description = sanitizeText(body.meta_description, 200) || excerpt.slice(0, 160);
+  const meta_description = sanitizeText(body.meta_description, 250) || excerpt.slice(0, 200);
   const focus_keyword = sanitizeText(body.focus_keyword, 100);
   const primary_keyword = sanitizeText(body.primary_keyword, 100) || focus_keyword;
 
@@ -1525,10 +1528,17 @@ async function startServer() {
     next();
   });
 
-  app.use('/api/blog-admin/upload-image', express.json({ limit: '6mb' }));
-  app.use(express.json({ limit: '256kb' }));
+  app.use('/api/blog-admin/upload-image', express.json({ limit: '12mb' }));
+  app.use(express.json({ limit: '2mb' }));
 
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    const errObj = err as { status?: number; type?: string } | null;
+    if (errObj?.type === 'entity.too.large' || errObj?.status === 413) {
+      return res.status(413).json({
+        ok: false,
+        error: 'Uploaded payload is too large. Please keep images under 5 MB.',
+      });
+    }
     if (err instanceof SyntaxError && 'status' in err) {
       return res.status(400).json({ ok: false, error: 'Malformed JSON payload' });
     }
@@ -2398,8 +2408,8 @@ async function startServer() {
       }
 
       const buffer = Buffer.from(cleanBase64, 'base64');
-      if (buffer.length === 0 || buffer.length > 4 * 1024 * 1024) {
-        return res.status(400).json({ ok: false, error: 'Image size must be under 4 MB.' });
+      if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+        return res.status(400).json({ ok: false, error: 'Image size must be under 5 MB.' });
       }
 
       const detected = detectImageMagicBytes(buffer);
@@ -2411,7 +2421,11 @@ async function startServer() {
       }
 
       const cfg = getSupabaseConfig();
-      if (!cfg.storageUrl || !cfg.secretKey) {
+      const useSecretKey = hasTrueSecretKey(cfg);
+      const storageApiKey = useSecretKey ? cfg.secretKey : cfg.publishableKey || cfg.secretKey;
+      const storageBearer = useSecretKey ? cfg.secretKey : req.blogAdmin!.accessToken;
+
+      if (!cfg.storageUrl || !storageApiKey || !storageBearer) {
         return res.status(503).json({
           ok: false,
           error: 'Supabase Storage is not configured on the server.',
@@ -2419,21 +2433,23 @@ async function startServer() {
       }
 
       try {
-        const bucketCheck = await fetch(`${cfg.storageUrl}/bucket/${BLOG_STORAGE_BUCKET}`, {
-          headers: buildSupabaseHeaders(cfg.secretKey),
-        });
-        if (!bucketCheck.ok) {
-          await fetch(`${cfg.storageUrl}/bucket`, {
-            method: 'POST',
+        if (useSecretKey) {
+          const bucketCheck = await fetch(`${cfg.storageUrl}/bucket/${BLOG_STORAGE_BUCKET}`, {
             headers: buildSupabaseHeaders(cfg.secretKey),
-            body: JSON.stringify({
-              id: BLOG_STORAGE_BUCKET,
-              name: BLOG_STORAGE_BUCKET,
-              public: true,
-              file_size_limit: 5242880,
-              allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
-            }),
           });
+          if (!bucketCheck.ok) {
+            await fetch(`${cfg.storageUrl}/bucket`, {
+              method: 'POST',
+              headers: buildSupabaseHeaders(cfg.secretKey),
+              body: JSON.stringify({
+                id: BLOG_STORAGE_BUCKET,
+                name: BLOG_STORAGE_BUCKET,
+                public: true,
+                file_size_limit: 5242880,
+                allowed_mime_types: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+              }),
+            }).catch(() => undefined);
+          }
         }
 
         const fileName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${detected.ext}`;
@@ -2443,8 +2459,8 @@ async function startServer() {
           {
             method: 'POST',
             headers: {
-              apikey: cfg.secretKey,
-              Authorization: `Bearer ${cfg.secretKey}`,
+              apikey: storageApiKey,
+              Authorization: `Bearer ${storageBearer}`,
               'Content-Type': detected.mime,
               'x-upsert': 'false',
             },
@@ -2453,10 +2469,14 @@ async function startServer() {
         );
 
         if (!uploadRes.ok) {
-          console.error(`Supabase storage upload failed with status ${uploadRes.status}`);
-          return res.status(502).json({
+          const errSnippet = (await uploadRes.text().catch(() => '')).slice(0, 180);
+          console.error(`Supabase storage upload failed (${uploadRes.status}): ${errSnippet}`);
+          return res.status(uploadRes.status === 401 || uploadRes.status === 403 ? 403 : 502).json({
             ok: false,
-            error: 'Failed to upload featured image to storage.',
+            error:
+              !useSecretKey && (uploadRes.status === 401 || uploadRes.status === 403)
+                ? 'Storage upload permission denied. Configure SUPABASE_API_KEY (service secret key) on the server.'
+                : 'Failed to upload image to Supabase Storage.',
           });
         }
 
@@ -2476,7 +2496,7 @@ async function startServer() {
 
         await mutateCmsStore((store) => {
           store.media[objectKey] = asset;
-        });
+        }).catch(() => undefined);
 
         return res.status(201).json({
           ok: true,
@@ -3050,10 +3070,16 @@ async function startServer() {
       const createdRows = (await sbRes.json()) as BlogPostRow[];
       const created = createdRows[0];
 
-      const store = await mutateCmsStore((s) => {
-        s.postExtras[created.id] = payload.extras;
-        return s;
-      });
+      let store = createDefaultCmsStore();
+      try {
+        store = await mutateCmsStore((s) => {
+          s.postExtras[created.id] = payload.extras;
+          return s;
+        });
+      } catch {
+        store = await readCmsStore();
+        store.postExtras[created.id] = payload.extras;
+      }
 
       return res.status(201).json({ ok: true, post: enrichPostRow(created, store) });
     } catch {
@@ -3236,20 +3262,26 @@ async function startServer() {
       const updated = updatedRows[0];
 
       // Record redirect whenever a published post's slug changes
-      const store = await mutateCmsStore((s) => {
-        const prevExtras = s.postExtras[id] || {};
-        const oldSlugs = new Set(prevExtras.old_slugs || []);
-        if (existing.status === 'published' && existing.slug !== finalSlug) {
-          oldSlugs.add(existing.slug);
-          s.slugRedirects[existing.slug] = finalSlug;
-        }
-        delete s.slugRedirects[finalSlug];
-        s.postExtras[id] = {
-          ...payload.extras,
-          old_slugs: Array.from(oldSlugs),
-        };
-        return s;
-      });
+      let store = createDefaultCmsStore();
+      try {
+        store = await mutateCmsStore((s) => {
+          const prevExtras = s.postExtras[id] || {};
+          const oldSlugs = new Set(prevExtras.old_slugs || []);
+          if (existing.status === 'published' && existing.slug !== finalSlug) {
+            oldSlugs.add(existing.slug);
+            s.slugRedirects[existing.slug] = finalSlug;
+          }
+          delete s.slugRedirects[finalSlug];
+          s.postExtras[id] = {
+            ...payload.extras,
+            old_slugs: Array.from(oldSlugs),
+          };
+          return s;
+        });
+      } catch {
+        store = await readCmsStore();
+        store.postExtras[id] = payload.extras;
+      }
 
       return res.json({ ok: true, post: enrichPostRow(updated, store) });
     } catch {
@@ -3550,15 +3582,15 @@ async function startServer() {
       `Ref: ${leadId}`,
     ].filter(Boolean);
 
-    const supabaseUrlRaw = process.env.SUPABASE_API_URL?.trim().replace(/\/+$/, '');
-    const supabaseKey = process.env.SUPABASE_API_KEY?.trim();
+    const cfg = getSupabaseConfig();
+    const supabaseKey = cfg.secretKey;
     const rawTableName = process.env.SUPABASE_TABLE_NAME?.trim() || 'leads';
     const tableName = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(rawTableName) ? rawTableName : 'leads';
 
     let persistedToDatabase = false;
 
-    if (supabaseUrlRaw && supabaseKey && isSafeHttpsUrl(supabaseUrlRaw)) {
-      const endpoint = `${supabaseUrlRaw}/${tableName}`;
+    if (cfg.restUrl && supabaseKey) {
+      const endpoint = `${cfg.restUrl}/${tableName}`;
       const existingCols = await getTableColumns(tableName);
 
       const formattedPhone = `+${lead.countryCode} ${lead.phone}`;

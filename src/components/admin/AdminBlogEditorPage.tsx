@@ -26,6 +26,7 @@ import {
   ListTree,
   X,
   ChevronDown,
+  ExternalLink,
 } from 'lucide-react';
 import {
   BlogAuthor,
@@ -38,6 +39,7 @@ import {
   extractTocHeadings,
   formatBlogDisplayDate,
 } from '../../data/blogData';
+import { safeParseJsonResponse, uploadCmsImageFile } from '../../utils/imageUpload';
 import { UNIVERSITY_BRAND } from '../../utils/universityConfig';
 import { analyzeBlogOnPageSeo, slugifyTitle } from '../../utils/seoScore';
 import { RichTextEditor } from '../RichTextEditor';
@@ -127,6 +129,10 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
 
   // Upload & Media Picker
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [imageFeedback, setImageFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(
+    null
+  );
+  const [featuredPreviewError, setFeaturedPreviewError] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
   const [mediaPickTarget, setMediaPickTarget] = useState<'featured' | 'editor'>('featured');
@@ -258,39 +264,28 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
 
   const uploadFeaturedFile = async (file: File) => {
     setFeedback(null);
-    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
-    if (!allowed.includes(file.type)) {
-      setFeedback({ type: 'err', msg: 'Only JPG, PNG, WEBP, and GIF images are supported.' });
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      setFeedback({ type: 'err', msg: 'Featured image must be under 5 MB.' });
-      return;
-    }
-
+    setImageFeedback(null);
     setUploadingImage(true);
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Read error'));
-        reader.readAsDataURL(file);
+      const result = await uploadCmsImageFile(authFetch, file, {
+        title: featuredImageTitle || title || 'Featured Image',
+        altText: featuredImageAlt || title || 'Featured Image',
       });
-      const res = await authFetch('/api/blog-admin/upload-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          dataBase64: base64,
-          title: featuredImageTitle || title || 'Featured Image',
-          altText: featuredImageAlt || title,
-        }),
-      });
-      const data = (await res.json()) as { ok?: boolean; url?: string; error?: string };
-      if (!res.ok || !data.url) {
-        setFeedback({ type: 'err', msg: data.error || 'Image upload failed.' });
+      if (!result.ok || !result.url) {
+        const msg = result.error || 'Image upload failed.';
+        setImageFeedback({ type: 'err', msg });
+        setFeedback({ type: 'err', msg });
         return;
       }
-      setFeaturedImageUrl(data.url);
+      setFeaturedPreviewError(false);
+      setFeaturedImageUrl(result.url);
+      if (!featuredImageAlt && result.asset?.alt_text) {
+        setFeaturedImageAlt(result.asset.alt_text);
+      }
+      if (!featuredImageTitle && result.asset?.title) {
+        setFeaturedImageTitle(result.asset.title);
+      }
+      setImageFeedback({ type: 'ok', msg: 'Featured image uploaded to Supabase Storage.' });
     } finally {
       setUploadingImage(false);
       if (featuredFileRef.current) featuredFileRef.current.value = '';
@@ -395,83 +390,97 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
     }
 
     setSaving(true);
-    const finalSlug = slug.trim() || slugifyTitle(title);
-    const finalCanonical =
-      canonicalUrl.trim() || (finalSlug ? `${origin}/blogs/${finalSlug}/` : '');
+    try {
+      const finalSlug = slug.trim() || slugifyTitle(title);
+      const finalCanonical =
+        canonicalUrl.trim() || (finalSlug ? `${origin}/blogs/${finalSlug}/` : '');
 
-    const endpoint = blogId ? `/api/blogs/${encodeURIComponent(blogId)}` : '/api/blogs';
-    const res = await authFetch(endpoint, {
-      method: blogId ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: title.trim(),
-        slug: finalSlug,
-        excerpt: excerpt.trim(),
-        content,
-        featured_image_url: featuredImageUrl.trim(),
-        featured_image_alt: featuredImageAlt.trim(),
-        featured_image_title: featuredImageTitle.trim(),
-        meta_title: (metaTitle || title).trim().slice(0, 100),
-        meta_description: (metaDescription || excerpt).trim().slice(0, 250),
-        focus_keyword: focusKeyword.trim(),
-        primary_keyword: primaryKeyword.trim() || focusKeyword.trim(),
-        canonical_url: finalCanonical,
-        robots,
-        og_title: ogTitle.trim(),
-        og_description: ogDescription.trim(),
-        og_image: ogImage.trim(),
-        status: targetStatus,
-        scheduled_at:
-          targetStatus === 'scheduled' && scheduledAt ? new Date(scheduledAt).toISOString() : null,
-        category_id: categoryId || null,
-        author_id: authorId || null,
-        tags,
-        faqs: faqs.filter((f) => f.question.trim() && f.answer.trim()),
-        cta_enabled: ctaEnabled,
-        cta_title: ctaTitle.trim(),
-        cta_button_text: ctaButtonText.trim() || 'Apply Now',
-        cta_course: ctaCourse.trim(),
-      }),
-    });
+      const endpoint = blogId ? `/api/blogs/${encodeURIComponent(blogId)}` : '/api/blogs';
+      const res = await authFetch(endpoint, {
+        method: blogId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: title.trim(),
+          slug: finalSlug,
+          excerpt: excerpt.trim(),
+          content,
+          featured_image_url: featuredImageUrl.trim(),
+          featured_image_alt: featuredImageAlt.trim(),
+          featured_image_title: featuredImageTitle.trim(),
+          meta_title: (metaTitle || title).trim().slice(0, 100),
+          meta_description: (metaDescription || excerpt).trim().slice(0, 250),
+          focus_keyword: focusKeyword.trim(),
+          primary_keyword: primaryKeyword.trim() || focusKeyword.trim(),
+          canonical_url: finalCanonical,
+          robots,
+          og_title: ogTitle.trim(),
+          og_description: ogDescription.trim(),
+          og_image: ogImage.trim(),
+          status: targetStatus,
+          scheduled_at:
+            targetStatus === 'scheduled' && scheduledAt ? new Date(scheduledAt).toISOString() : null,
+          category_id: categoryId || null,
+          author_id: authorId || null,
+          tags,
+          faqs: faqs.filter((f) => f.question.trim() && f.answer.trim()),
+          cta_enabled: ctaEnabled,
+          cta_title: ctaTitle.trim(),
+          cta_button_text: ctaButtonText.trim() || 'Apply Now',
+          cta_course: ctaCourse.trim(),
+        }),
+      });
 
-    const data = (await res.json()) as {
-      ok?: boolean;
-      post?: BlogPostRecord;
-      error?: string;
-      errors?: Record<string, string>;
-    };
-    setSaving(false);
+      const data = await safeParseJsonResponse<{
+        ok?: boolean;
+        post?: BlogPostRecord;
+        error?: string;
+        errors?: Record<string, string>;
+      }>(res);
 
-    if (!res.ok || !data.ok) {
-      const firstErr = data.errors ? Object.values(data.errors)[0] : '';
-      setFeedback({ type: 'err', msg: firstErr || data.error || 'Could not save blog post.' });
-      return;
-    }
+      if (!res.ok || !data?.ok) {
+        const firstErr = data?.errors ? Object.values(data.errors)[0] : '';
+        setFeedback({
+          type: 'err',
+          msg: firstErr || data?.error || `Could not save blog post (HTTP ${res.status}).`,
+        });
+        return;
+      }
 
-    setStatus(targetStatus);
-    setLastSavedStatusLabel(
-      targetStatus === 'published'
-        ? 'Published'
-        : targetStatus === 'pending'
-        ? 'Pending Review'
-        : targetStatus === 'scheduled'
-        ? 'Scheduled'
-        : 'Draft saved'
-    );
-    setFeedback({
-      type: 'ok',
-      msg:
+      if (data.post?.slug) {
+        setSlug(data.post.slug);
+      }
+      setStatus(targetStatus);
+      setLastSavedStatusLabel(
         targetStatus === 'published'
-          ? 'Blog published live to Supabase & Sitemap updated!'
+          ? 'Published'
           : targetStatus === 'pending'
-          ? 'Blog submitted for review.'
+          ? 'Pending Review'
           : targetStatus === 'scheduled'
-          ? 'Blog scheduled for automatic publishing.'
-          : 'Draft saved safely to Supabase.',
-    });
+          ? 'Scheduled'
+          : 'Draft saved'
+      );
+      setFeedback({
+        type: 'ok',
+        msg:
+          targetStatus === 'published'
+            ? 'Blog published live to Supabase & Sitemap updated!'
+            : targetStatus === 'pending'
+            ? 'Blog submitted for review.'
+            : targetStatus === 'scheduled'
+            ? 'Blog scheduled for automatic publishing.'
+            : 'Draft saved safely to Supabase.',
+      });
 
-    if (!blogId && data.post?.id) {
-      onNavigate(`/admin/blog-editor/${data.post.id}`);
+      if (!blogId && data.post?.id) {
+        onNavigate(`/admin/blog-editor/${data.post.id}`);
+      }
+    } catch {
+      setFeedback({
+        type: 'err',
+        msg: 'Network or server error while saving the blog post. Please try again.',
+      });
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -501,6 +510,18 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {status === 'published' && slug.trim() && (
+            <a
+              href={`/blogs/${slug.trim()}/`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-3.5 py-2 rounded-lg border border-emerald-500 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>View Live Blog</span>
+            </a>
+          )}
+
           {previewMode && (
             <button
               type="button"
@@ -546,18 +567,31 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
 
       {feedback && (
         <div
-          className={`px-4 py-3 rounded-xl border text-xs sm:text-sm flex items-center gap-2 ${
+          className={`px-4 py-3 rounded-xl border text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2 ${
             feedback.type === 'ok'
               ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
               : 'bg-red-50 border-red-200 text-red-700'
           }`}
         >
-          {feedback.type === 'ok' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0" />
+          <div className="flex items-center gap-2">
+            {feedback.type === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.msg}</span>
+          </div>
+          {feedback.type === 'ok' && status === 'published' && slug.trim() && (
+            <a
+              href={`/blogs/${slug.trim()}/`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs font-bold underline inline-flex items-center gap-1"
+            >
+              <span>Open Live Post</span>
+              <ExternalLink className="w-3.5 h-3.5" />
+            </a>
           )}
-          <span>{feedback.msg}</span>
         </div>
       )}
 
@@ -774,7 +808,7 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                 <input
                   ref={featuredFileRef}
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  accept="image/*"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
                     if (f) uploadFeaturedFile(f);
@@ -782,15 +816,49 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                   className="hidden"
                 />
 
+                {imageFeedback && (
+                  <div
+                    className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+                      imageFeedback.type === 'ok'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-red-50 border-red-200 text-red-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      {imageFeedback.type === 'ok' ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span>{imageFeedback.msg}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setImageFeedback(null)}
+                      className="font-semibold underline cursor-pointer shrink-0"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
                 {featuredImageUrl ? (
                   <div className="space-y-2">
                     <div className="relative rounded-xl overflow-hidden border border-gray-200 bg-slate-50 max-h-60">
-                      <img
-                        src={featuredImageUrl}
-                        alt={featuredImageAlt || 'Featured image preview'}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-56 object-cover"
-                      />
+                      {featuredPreviewError ? (
+                        <div className="w-full h-44 flex flex-col items-center justify-center text-xs text-slate-500 px-4 text-center">
+                          <AlertCircle className="w-5 h-5 text-amber-500 mb-1" />
+                          <span>Image preview could not be loaded from this URL. Check URL or upload a new image.</span>
+                        </div>
+                      ) : (
+                        <img
+                          src={featuredImageUrl}
+                          alt={featuredImageAlt || 'Featured image preview'}
+                          referrerPolicy="no-referrer"
+                          onError={() => setFeaturedPreviewError(true)}
+                          className="w-full h-56 object-cover"
+                        />
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <button
@@ -798,11 +866,15 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                         onClick={() => featuredFileRef.current?.click()}
                         className="font-semibold text-[#dc2626] hover:underline cursor-pointer"
                       >
-                        {uploadingImage ? 'Uploading...' : 'Replace image'}
+                        {uploadingImage ? 'Uploading & Optimizing...' : 'Replace image'}
                       </button>
                       <button
                         type="button"
-                        onClick={() => setFeaturedImageUrl('')}
+                        onClick={() => {
+                          setFeaturedImageUrl('');
+                          setFeaturedPreviewError(false);
+                          setImageFeedback(null);
+                        }}
                         className="text-slate-500 hover:text-red-600 cursor-pointer"
                       >
                         Remove image
@@ -824,11 +896,15 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                       <UploadCloud className="w-10 h-10 text-slate-300 mx-auto mb-2.5" />
                     )}
                     <p className="text-sm text-slate-700 font-medium">
-                      Drag &amp; drop image or{' '}
-                      <span className="text-[#dc2626] font-semibold">browse</span>
+                      {uploadingImage ? 'Uploading & optimizing image...' : (
+                        <>
+                          Drag &amp; drop image or{' '}
+                          <span className="text-[#dc2626] font-semibold">browse</span>
+                        </>
+                      )}
                     </p>
                     <p className="text-xs text-slate-400 mt-1">
-                      JPG, WebP · Max 5MB · Recommended 1200×628px
+                      JPG, PNG, WEBP, GIF · Auto-optimized under 5MB · Recommended 1200×628px (Optional)
                     </p>
                   </div>
                 )}
@@ -841,7 +917,10 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                     <input
                       type="text"
                       value={featuredImageUrl}
-                      onChange={(e) => setFeaturedImageUrl(e.target.value)}
+                      onChange={(e) => {
+                        setFeaturedPreviewError(false);
+                        setFeaturedImageUrl(e.target.value);
+                      }}
                       placeholder="https://... or /blog-images/..."
                       className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-xs focus:outline-none focus:border-[#dc2626]"
                     />
@@ -851,7 +930,7 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-800 mb-1.5">
-                      Image Alt Text <span className="text-[#dc2626]">*</span>
+                      Image Alt Text <span className="text-slate-400 font-normal">(SEO when image set)</span>
                     </label>
                     <input
                       type="text"
@@ -895,6 +974,7 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                   onChange={setContent}
                   defaultCourse={ctaCourse || focusKeyword}
                   onTogglePreview={() => setPreviewMode((v) => !v)}
+                  onUploadImageFile={(file) => uploadCmsImageFile(authFetch, file)}
                   onInsertFaqClick={() => {
                     if (faqs.length === 0) {
                       setFaqs([{ question: '', answer: '' }]);
@@ -1653,9 +1733,11 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                 pickerMode
                 onSelectAsset={(asset: MediaAsset) => {
                   if (mediaPickTarget === 'featured') {
+                    setFeaturedPreviewError(false);
                     setFeaturedImageUrl(asset.url);
                     if (!featuredImageAlt && asset.alt_text) setFeaturedImageAlt(asset.alt_text);
                     if (!featuredImageTitle && asset.title) setFeaturedImageTitle(asset.title);
+                    setImageFeedback({ type: 'ok', msg: 'Featured image selected.' });
                   } else if (editorInsertCallbackRef.current) {
                     editorInsertCallbackRef.current(asset.url, asset.alt_text, asset.title);
                     editorInsertCallbackRef.current = null;

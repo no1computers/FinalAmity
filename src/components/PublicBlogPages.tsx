@@ -64,6 +64,7 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [copiedLink, setCopiedLink] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
 
   const normalizedPath = pathname.replace(/\/+$/, '') || '/blogs';
   const categoryMatch = normalizedPath.match(/^\/blogs\/category\/([a-z0-9-]+)$/i);
@@ -88,7 +89,9 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
           if (data.ok && Array.isArray(data.posts)) {
             setPosts(
               data.posts.filter(
-                (p) => p.website_id === UNIVERSITY_BRAND.websiteId && p.status === 'published'
+                (p) =>
+                  (!p.website_id || p.website_id === UNIVERSITY_BRAND.websiteId) &&
+                  p.status === 'published'
               )
             );
           }
@@ -116,7 +119,10 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
 
   // Handle legacy or renamed published slug redirects cleanly via API lookup
   const activeArticle = useMemo(
-    () => (activeArticleSlug ? posts.find((p) => p.slug === activeArticleSlug) || null : null),
+    () =>
+      activeArticleSlug
+        ? posts.find((p) => (p.slug || '').toLowerCase() === activeArticleSlug) || null
+        : null,
     [posts, activeArticleSlug]
   );
 
@@ -560,13 +566,16 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
                 </header>
 
                 {/* Featured Image (1200x628 aspect ratio) */}
-                {activeArticle.featured_image_url && (
+                {activeArticle.featured_image_url?.trim() && !failedImageIds[activeArticle.id] && (
                   <div className="mb-8 rounded-2xl overflow-hidden border border-gray-200 bg-slate-100 aspect-[1200/628]">
                     <img
                       src={activeArticle.featured_image_url}
                       alt={activeArticle.featured_image_alt || activeArticle.title}
                       title={activeArticle.featured_image_title || activeArticle.title}
                       referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedImageIds((prev) => ({ ...prev, [activeArticle.id]: true }))
+                      }
                       className="w-full h-full object-cover"
                     />
                   </div>
@@ -724,34 +733,52 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
                       <section className="pt-4 border-t border-gray-200 space-y-4">
                         <h3 className="text-lg font-bold text-[#13294b]">Related Articles</h3>
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                          {relatedPosts.map((rel) => (
-                            <a
-                              key={rel.id}
-                              href={`/blogs/${rel.slug}/`}
-                              onClick={(e) => {
-                                e.preventDefault();
-                                onNavigate(`/blogs/${rel.slug}/`);
-                              }}
-                              className="border border-gray-200 rounded-xl overflow-hidden bg-white hover:shadow-md transition-shadow flex flex-col"
-                            >
-                              <div className="h-32 bg-slate-100">
-                                <img
-                                  src={rel.featured_image_url || '/blog-images/mba-mgmt.jpg'}
-                                  alt={rel.featured_image_alt || rel.title}
-                                  referrerPolicy="no-referrer"
-                                  className="w-full h-full object-cover"
-                                />
-                              </div>
-                              <div className="p-3.5 space-y-1.5">
-                                <span className="text-[11px] font-semibold text-[#1a315b]">
-                                  {rel.category_name || 'Insights'}
-                                </span>
-                                <h4 className="text-sm font-bold text-slate-900 line-clamp-2">
-                                  {rel.title}
-                                </h4>
-                              </div>
-                            </a>
-                          ))}
+                          {relatedPosts.map((rel) => {
+                            const relImg = (rel.featured_image_url || '').trim();
+                            const showRelImg = Boolean(relImg) && !failedImageIds[rel.id];
+                            return (
+                              <a
+                                key={rel.id}
+                                href={`/blogs/${rel.slug}/`}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  onNavigate(`/blogs/${rel.slug}/`);
+                                }}
+                                className="border border-gray-200 rounded-xl overflow-hidden bg-white hover:shadow-md transition-shadow flex flex-col"
+                              >
+                                <div className="h-32 bg-slate-100 overflow-hidden">
+                                  {showRelImg ? (
+                                    <img
+                                      src={relImg}
+                                      alt={rel.featured_image_alt || rel.title}
+                                      referrerPolicy="no-referrer"
+                                      onError={() =>
+                                        setFailedImageIds((prev) => ({ ...prev, [rel.id]: true }))
+                                      }
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <div className="w-full h-full bg-gradient-to-br from-[#13294b] via-[#1a315b] to-[#26437a] text-white p-3 flex flex-col justify-between">
+                                      <span className="text-[10px] font-semibold text-amber-300 truncate">
+                                        {rel.category_name || `${UNIVERSITY_BRAND.shortName} Guide`}
+                                      </span>
+                                      <p className="text-xs font-bold leading-snug line-clamp-2 text-white/95">
+                                        {rel.title}
+                                      </p>
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="p-3.5 space-y-1.5">
+                                  <span className="text-[11px] font-semibold text-[#1a315b]">
+                                    {rel.category_name || 'Insights'}
+                                  </span>
+                                  <h4 className="text-sm font-bold text-slate-900 line-clamp-2">
+                                    {rel.title}
+                                  </h4>
+                                </div>
+                              </a>
+                            );
+                          })}
                         </div>
                       </section>
                     )}
@@ -870,7 +897,10 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {pagedPosts.map((post) => (
+                  {pagedPosts.map((post) => {
+                    const postImg = (post.featured_image_url || '').trim();
+                    const showPostImg = Boolean(postImg) && !failedImageIds[post.id];
+                    return (
                     <article
                       key={post.id}
                       className="bg-white border border-gray-200 rounded-xl overflow-hidden hover:shadow-md transition-shadow flex flex-col justify-between"
@@ -884,13 +914,30 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
                           }}
                           className="block h-48 bg-slate-100 overflow-hidden"
                         >
-                          <img
-                            src={post.featured_image_url || '/blog-images/mba-mgmt.jpg'}
-                            alt={post.featured_image_alt || post.title}
-                            loading="lazy"
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover hover:scale-105 transition-transform duration-500"
-                          />
+                          {showPostImg ? (
+                            <img
+                              src={postImg}
+                              alt={post.featured_image_alt || post.title}
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedImageIds((prev) => ({ ...prev, [post.id]: true }))
+                              }
+                              className="w-full h-full object-cover hover:scale-105 transition-transform duration-500"
+                            />
+                          ) : (
+                            <div className="w-full h-full bg-gradient-to-br from-[#13294b] via-[#1a315b] to-[#26437a] text-white p-5 flex flex-col justify-between">
+                              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-amber-300">
+                                <span className="truncate">
+                                  {post.category_name || `${UNIVERSITY_BRAND.shortName} Guide`}
+                                </span>
+                                <BookOpen className="w-4 h-4 shrink-0 opacity-85" aria-hidden="true" />
+                              </div>
+                              <p className="text-base font-bold leading-snug line-clamp-3 text-white/95">
+                                {post.title}
+                              </p>
+                            </div>
+                          )}
                         </a>
 
                         <div className="p-5 space-y-2.5">
@@ -939,7 +986,8 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
                         </a>
                       </div>
                     </article>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 

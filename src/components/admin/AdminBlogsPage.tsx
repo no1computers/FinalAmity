@@ -10,6 +10,7 @@ import {
   Plus,
   CheckCircle2,
   AlertCircle,
+  FileText,
 } from 'lucide-react';
 import { BlogCategory, BlogPostRecord, BlogStatus, formatBlogDisplayDate } from '../../data/blogData';
 import { useAdminAuth } from './AdminAuthContext';
@@ -30,6 +31,7 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
   const loadData = async () => {
@@ -260,12 +262,24 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
                   <tr key={post.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3 min-w-[230px]">
-                        <img
-                          src={post.featured_image_url || '/blog-images/mba-mgmt.jpg'}
-                          alt={post.featured_image_alt || post.title}
-                          referrerPolicy="no-referrer"
-                          className="w-12 h-10 rounded object-cover border border-gray-200 shrink-0 bg-slate-100"
-                        />
+                        {post.featured_image_url?.trim() && !failedThumbIds[post.id] ? (
+                          <img
+                            src={post.featured_image_url}
+                            alt={post.featured_image_alt || post.title}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setFailedThumbIds((prev) => ({ ...prev, [post.id]: true }))
+                            }
+                            className="w-12 h-10 rounded object-cover border border-gray-200 shrink-0 bg-slate-100"
+                          />
+                        ) : (
+                          <div
+                            className="w-12 h-10 rounded border border-gray-200 shrink-0 bg-[#13294b]/5 text-[#13294b] flex items-center justify-center"
+                            title="No featured image"
+                          >
+                            <FileText className="w-4 h-4" />
+                          </div>
+                        )}
                         <div className="min-w-0">
                           <p className="font-semibold text-slate-900 line-clamp-1">{post.title}</p>
                           <p className="text-xs text-slate-500 font-mono truncate">

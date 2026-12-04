@@ -184,3 +184,13 @@ CREATE POLICY "Admin manage media" ON public.blog_media FOR ALL TO authenticated
 DROP POLICY IF EXISTS "Admin manage cms settings" ON public.cms_settings;
 CREATE POLICY "Admin manage cms settings" ON public.cms_settings FOR ALL TO authenticated
   USING (EXISTS (SELECT 1 FROM public.blog_admins ba WHERE ba.user_id = auth.uid() AND (ba.role = 'master_admin' OR ba.website_id = website_id)));
+
+-- Ensure published blogs and active website metadata are readable when queried with publishable key
+DROP POLICY IF EXISTS "Public read published blog posts" ON public.blog_posts;
+CREATE POLICY "Public read published blog posts" ON public.blog_posts FOR SELECT TO anon, authenticated
+  USING (status = 'published');
+
+DROP POLICY IF EXISTS "Public read active websites" ON public.websites;
+CREATE POLICY "Public read active websites" ON public.websites FOR SELECT TO anon, authenticated
+  USING (is_active = true);
+

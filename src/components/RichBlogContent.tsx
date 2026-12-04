@@ -26,6 +26,9 @@ const ALLOWED_TAGS = new Set([
   'EM',
   'I',
   'U',
+  'S',
+  'STRIKE',
+  'FONT',
   'BLOCKQUOTE',
   'A',
   'IMG',
@@ -42,6 +45,43 @@ const ALLOWED_TAGS = new Set([
   'DIV',
   'SPAN',
 ]);
+
+function extractSafeColor(raw: string | null): string | undefined {
+  if (!raw) return undefined;
+  const val = raw.trim();
+  if (/^#[0-9a-f]{3,8}$/i.test(val)) return val;
+  if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(val)) {
+    return val;
+  }
+  if (/^[a-z]{3,20}$/i.test(val)) return val.toLowerCase();
+  return undefined;
+}
+
+function extractInlineTextStyle(styleAttr: string | null): React.CSSProperties | undefined {
+  if (!styleAttr) return undefined;
+  const style: React.CSSProperties = {};
+  const alignMatch = styleAttr.match(/text-align\s*:\s*(left|center|right|justify)/i);
+  if (alignMatch) {
+    style.textAlign = alignMatch[1].toLowerCase() as React.CSSProperties['textAlign'];
+  }
+  const colorMatch = styleAttr.match(/(?:^|;)\s*color\s*:\s*([^;]+)/i);
+  if (colorMatch) {
+    const safeColor = extractSafeColor(colorMatch[1]);
+    if (safeColor) style.color = safeColor;
+  }
+  const bgMatch = styleAttr.match(/(?:^|;)\s*background-color\s*:\s*([^;]+)/i);
+  if (bgMatch) {
+    const safeBg = extractSafeColor(bgMatch[1]);
+    if (
+      safeBg &&
+      safeBg !== 'transparent' &&
+      !/^rgba\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)$/i.test(safeBg)
+    ) {
+      style.backgroundColor = safeBg;
+    }
+  }
+  return Object.keys(style).length > 0 ? style : undefined;
+}
 
 function sanitizeHref(raw: string | null): string | null {
   if (!raw) return null;
@@ -87,7 +127,6 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
   }
 
   let headingCounter = 0;
-  let renderedLeadForm = false;
 
   const renderSafeDomNode = (node: ChildNode, key: string): React.ReactNode => {
     if (node.nodeType === Node.TEXT_NODE) {
@@ -143,8 +182,6 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
     }
 
     if (blockType === 'lead-form') {
-      if (renderedLeadForm) return null;
-      renderedLeadForm = true;
       const formTitle = el.getAttribute('data-form-title') || 'Get Free Counseling';
       const hasSubtitleAttr = el.hasAttribute('data-form-subtitle');
       const formSubtitle = hasSubtitleAttr
@@ -254,6 +291,25 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
         return <em key={key}>{children}</em>;
       case 'U':
         return <u key={key}>{children}</u>;
+      case 'S':
+      case 'STRIKE':
+        return <s key={key}>{children}</s>;
+      case 'SPAN': {
+        const inlineStyle = extractInlineTextStyle(el.getAttribute('style'));
+        return (
+          <span key={key} style={inlineStyle} className={inlineStyle?.backgroundColor ? 'px-0.5 rounded-xs' : undefined}>
+            {children}
+          </span>
+        );
+      }
+      case 'FONT': {
+        const fontColor = extractSafeColor(el.getAttribute('color'));
+        return (
+          <span key={key} style={fontColor ? { color: fontColor } : undefined}>
+            {children}
+          </span>
+        );
+      }
       case 'BLOCKQUOTE':
         return (
           <blockquote
@@ -316,7 +372,21 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
           </a>
         );
       }
-      case 'P':
+      case 'P': {
+        const nonEmptyNodes = Array.from(el.childNodes).filter((n) => {
+          if (n.nodeType === Node.TEXT_NODE) return (n.textContent || '').trim().length > 0;
+          if (n.nodeType === Node.ELEMENT_NODE && (n as Element).tagName.toUpperCase() === 'BR') {
+            return false;
+          }
+          return true;
+        });
+        if (
+          nonEmptyNodes.length === 1 &&
+          nonEmptyNodes[0].nodeType === Node.ELEMENT_NODE &&
+          (nonEmptyNodes[0] as Element).tagName.toUpperCase() === 'IMG'
+        ) {
+          return <React.Fragment key={key}>{children}</React.Fragment>;
+        }
         return (
           <p
             key={key}
@@ -326,6 +396,7 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
             {children}
           </p>
         );
+      }
       default:
         return (
           <div key={key} style={alignStyle ? { textAlign: alignStyle } : undefined} className="space-y-2">
@@ -335,9 +406,10 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
     }
   };
 
-  const looksLikeHtml = /<(p|h[1-6]|ul|ol|li|strong|em|br|blockquote|div|a|table|img)\b[^>]*>/i.test(
-    trimmed
-  );
+  const looksLikeHtml =
+    /<(p|h[1-6]|ul|ol|li|strong|b|em|i|u|s|strike|font|br|blockquote|div|span|a|table|img|hr)\b[^>]*>/i.test(
+      trimmed
+    );
 
   if (looksLikeHtml && typeof DOMParser !== 'undefined') {
     const parser = new DOMParser();

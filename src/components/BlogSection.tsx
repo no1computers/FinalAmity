@@ -17,21 +17,29 @@ interface BlogSectionProps {
 export const BlogSection: React.FC<BlogSectionProps> = ({ onNavigate, onApplyFromBlog }) => {
   const [posts, setPosts] = useState<BlogPostRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
 
   const loadPublishedBlogs = useCallback(async () => {
+    setLoadError(false);
     try {
       const res = await fetch('/api/blogs', { cache: 'no-store' });
-      if (!res.ok) return;
+      if (!res.ok) {
+        setLoadError(true);
+        return;
+      }
       const data = (await res.json()) as { ok?: boolean; posts?: BlogPostRecord[] };
       if (data.ok && Array.isArray(data.posts)) {
         setPosts(
           data.posts.filter(
-            (p) => p.website_id === WEBSITE_IDENTITY.id && p.status === 'published'
+            (p) =>
+              (!p.website_id || p.website_id === WEBSITE_IDENTITY.id) &&
+              p.status === 'published'
           )
         );
       }
     } catch {
-      setPosts([]);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -122,10 +130,23 @@ export const BlogSection: React.FC<BlogSectionProps> = ({ onNavigate, onApplyFro
               {UNIVERSITY_BRAND.universityName} Career &amp; Admission Guides
             </h3>
             <p className="text-xs sm:text-sm text-slate-600 max-w-lg mx-auto">
-              Fresh guides on UGC-entitled MBA, MCA, BBA, and BCA admissions, fee schedules, and
-              placement preparation are published regularly in our blog hub.
+              {loadError
+                ? 'Could not load published articles right now. Please try refreshing.'
+                : 'Fresh guides on UGC-entitled MBA, MCA, BBA, and BCA admissions, fee schedules, and placement preparation are published regularly in our blog hub.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              {loadError && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoading(true);
+                    loadPublishedBlogs();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md border border-[#13294b] bg-white text-[#13294b] text-xs sm:text-sm font-semibold hover:bg-gray-50 cursor-pointer"
+                >
+                  <span>Retry Loading Blogs</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => onApplyFromBlog()}
@@ -152,6 +173,8 @@ export const BlogSection: React.FC<BlogSectionProps> = ({ onNavigate, onApplyFro
             {latestPosts.map((post) => {
               const readTime = estimateReadTime(post.content || '', post.excerpt || '');
               const displayDate = formatBlogDisplayDate(post.published_at || post.created_at);
+              const imgUrl = (post.featured_image_url || '').trim();
+              const showImg = Boolean(imgUrl) && !failedImageIds[post.id];
               return (
                 <article
                   key={post.id}
@@ -166,14 +189,31 @@ export const BlogSection: React.FC<BlogSectionProps> = ({ onNavigate, onApplyFro
                       }}
                       className="block h-[170px] w-full bg-slate-100 overflow-hidden"
                     >
-                      <img
-                        src={post.featured_image_url || '/blog-images/mba-mgmt.jpg'}
-                        alt={post.featured_image_alt || post.title}
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover hover:scale-105 transition-transform duration-500"
-                      />
+                      {showImg ? (
+                        <img
+                          src={imgUrl}
+                          alt={post.featured_image_alt || post.title}
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setFailedImageIds((prev) => ({ ...prev, [post.id]: true }))
+                          }
+                          className="w-full h-full object-cover hover:scale-105 transition-transform duration-500"
+                        />
+                      ) : (
+                        <div className="w-full h-full bg-gradient-to-br from-[#13294b] via-[#1a315b] to-[#26437a] text-white p-4 flex flex-col justify-between">
+                          <div className="flex items-center justify-between gap-2 text-[11px] font-semibold text-amber-300">
+                            <span className="truncate">
+                              {post.category_name || `${UNIVERSITY_BRAND.shortName} Guide`}
+                            </span>
+                            <BookOpen className="w-4 h-4 shrink-0 opacity-85" aria-hidden="true" />
+                          </div>
+                          <p className="text-sm font-bold leading-snug line-clamp-3 text-white/95">
+                            {post.title}
+                          </p>
+                        </div>
+                      )}
                     </a>
 
                     <div className="p-4 sm:p-5 space-y-2.5">
