@@ -108,9 +108,10 @@ export function sanitizeHtmlForEditor(rawHtml: string): string {
   if (!input) return '';
   if (typeof DOMParser === 'undefined') return input;
 
-  const looksLikeHtml = /<(p|h[1-6]|ul|ol|li|strong|em|br|blockquote|div|a|table|img)\b[^>]*>/i.test(
-    input
-  );
+  const looksLikeHtml =
+    /<(p|h[1-6]|ul|ol|li|strong|b|em|i|u|s|strike|br|blockquote|div|span|a|table|img|hr|meta|html|body)\b[^>]*>/i.test(
+      input
+    );
   if (!looksLikeHtml) {
     return input
       .split(/\n{2,}/)
@@ -130,6 +131,10 @@ export function sanitizeHtmlForEditor(rawHtml: string): string {
   const cleanNode = (node: Node): void => {
     const children = Array.from(node.childNodes);
     for (const child of children) {
+      if (child.nodeType === Node.COMMENT_NODE) {
+        child.remove();
+        continue;
+      }
       if (child.nodeType === Node.ELEMENT_NODE) {
         const el = child as Element;
         const tag = el.tagName.toUpperCase();
@@ -337,6 +342,15 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     }
   }, [value, sourceMode]);
 
+  useEffect(() => {
+    const handleSelectionChange = () => {
+      if (sourceMode) return;
+      captureEditorSelection();
+    };
+    document.addEventListener('selectionchange', handleSelectionChange);
+    return () => document.removeEventListener('selectionchange', handleSelectionChange);
+  }, [sourceMode]);
+
   const emitRawInput = () => {
     if (!editorRef.current) return;
     const raw = editorRef.current.innerHTML;
@@ -364,12 +378,24 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const runExec = (cmd: string, arg?: string) => {
     setActiveMenu(null);
     if (sourceMode) return;
-    if (editorRef.current && !editorRef.current.firstChild) {
+    const container = editorRef.current;
+    if (!container) return;
+    if (!container.firstChild) {
       ensureEditableParagraph(true);
     } else {
-      editorRef.current?.focus();
+      container.focus({ preventScroll: true });
+      const sel = window.getSelection();
+      if (
+        savedRangeRef.current &&
+        container.contains(savedRangeRef.current.commonAncestorContainer) &&
+        (!sel || sel.rangeCount === 0 || !container.contains(sel.anchorNode))
+      ) {
+        sel?.removeAllRanges();
+        sel?.addRange(savedRangeRef.current);
+      }
     }
     document.execCommand(cmd, false, arg);
+    captureEditorSelection();
     emitChange();
   };
 
@@ -489,10 +515,15 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     const textData = e.clipboardData.getData('text/plain');
     if (htmlData) {
       const cleaned = sanitizeHtmlForEditor(htmlData);
-      document.execCommand('insertHTML', false, cleaned);
+      if (cleaned) {
+        document.execCommand('insertHTML', false, cleaned);
+      } else if (textData) {
+        document.execCommand('insertText', false, textData);
+      }
     } else if (textData) {
       document.execCommand('insertText', false, textData);
     }
+    captureEditorSelection();
     emitChange();
   };
 
@@ -567,6 +598,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             <div key={menuName} className="relative">
               <button
                 type="button"
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => setActiveMenu((prev) => (prev === menuName ? null : menuName))}
                 className={`px-2.5 py-1 rounded hover:bg-slate-100 cursor-pointer transition-colors ${
                   activeMenu === menuName ? 'bg-slate-100 text-slate-900' : ''
@@ -580,6 +612,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                     <button
                       key={item.label}
                       type="button"
+                      onMouseDown={(e) => e.preventDefault()}
                       onClick={() => {
                         setActiveMenu(null);
                         item.action();
@@ -597,6 +630,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         {fullscreen && (
           <button
             type="button"
+            onMouseDown={(e) => e.preventDefault()}
             onClick={() => setFullscreen(false)}
             className="text-xs font-semibold text-slate-600 hover:text-slate-900 px-2 py-1 rounded hover:bg-slate-100 cursor-pointer inline-flex items-center gap-1"
           >
@@ -608,10 +642,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
       {/* Row 2: Undo/Redo, Heading Select, B/I/U/S, Colors */}
       <div className="bg-white border-b border-gray-100 px-2.5 py-1.5 flex flex-wrap items-center gap-1">
-        <button type="button" onClick={() => runExec('undo')} className={iconBtnClass} title="Undo">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('undo')} className={iconBtnClass} title="Undo">
           <Undo2 className="w-4 h-4" />
         </button>
-        <button type="button" onClick={() => runExec('redo')} className={iconBtnClass} title="Redo">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('redo')} className={iconBtnClass} title="Redo">
           <Redo2 className="w-4 h-4" />
         </button>
 
@@ -637,17 +671,18 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
         <span className="w-px h-5 bg-gray-200 mx-1" aria-hidden="true" />
 
-        <button type="button" onClick={() => runExec('bold')} className={iconBtnClass} title="Bold">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('bold')} className={iconBtnClass} title="Bold">
           <Bold className="w-4 h-4" />
         </button>
-        <button type="button" onClick={() => runExec('italic')} className={iconBtnClass} title="Italic">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('italic')} className={iconBtnClass} title="Italic">
           <Italic className="w-4 h-4" />
         </button>
-        <button type="button" onClick={() => runExec('underline')} className={iconBtnClass} title="Underline">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('underline')} className={iconBtnClass} title="Underline">
           <Underline className="w-4 h-4" />
         </button>
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => runExec('strikeThrough')}
           className={iconBtnClass}
           title="Strikethrough"
@@ -659,6 +694,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => runExec('foreColor', '#dc2626')}
           className={`${iconBtnClass} gap-0.5`}
           title="Highlight Text Color"
@@ -668,6 +704,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         </button>
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => runExec('hiliteColor', '#fef08a')}
           className={`${iconBtnClass} gap-0.5`}
           title="Background Highlight"
@@ -678,16 +715,16 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
         <span className="w-px h-5 bg-gray-200 mx-1" aria-hidden="true" />
 
-        <button type="button" onClick={() => runExec('justifyLeft')} className={iconBtnClass} title="Align Left">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('justifyLeft')} className={iconBtnClass} title="Align Left">
           <AlignLeft className="w-4 h-4" />
         </button>
-        <button type="button" onClick={() => runExec('justifyCenter')} className={iconBtnClass} title="Align Center">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('justifyCenter')} className={iconBtnClass} title="Align Center">
           <AlignCenter className="w-4 h-4" />
         </button>
-        <button type="button" onClick={() => runExec('justifyRight')} className={iconBtnClass} title="Align Right">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('justifyRight')} className={iconBtnClass} title="Align Right">
           <AlignRight className="w-4 h-4" />
         </button>
-        <button type="button" onClick={() => runExec('justifyFull')} className={iconBtnClass} title="Justify">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('justifyFull')} className={iconBtnClass} title="Justify">
           <AlignJustify className="w-4 h-4" />
         </button>
 
@@ -695,6 +732,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => runExec('insertUnorderedList')}
           className={`${iconBtnClass} gap-0.5`}
           title="Bullet List"
@@ -704,6 +742,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         </button>
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => runExec('insertOrderedList')}
           className={`${iconBtnClass} gap-0.5`}
           title="Numbered List"
@@ -714,10 +753,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
         <span className="w-px h-5 bg-gray-200 mx-1" aria-hidden="true" />
 
-        <button type="button" onClick={() => runExec('outdent')} className={iconBtnClass} title="Decrease Indent">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('outdent')} className={iconBtnClass} title="Decrease Indent">
           <Outdent className="w-4 h-4" />
         </button>
-        <button type="button" onClick={() => runExec('indent')} className={iconBtnClass} title="Increase Indent">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('indent')} className={iconBtnClass} title="Increase Indent">
           <Indent className="w-4 h-4" />
         </button>
       </div>
@@ -726,7 +765,9 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       <div className="bg-white border-b border-gray-100 px-2.5 py-1.5 flex flex-wrap items-center gap-1">
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
+            captureEditorSelection();
             setLinkPromptOpen((v) => !v);
             setImagePromptOpen(false);
             setLeadFormPromptOpen(false);
@@ -736,13 +777,15 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         >
           <Link2 className="w-4 h-4" />
         </button>
-        <button type="button" onClick={() => runExec('unlink')} className={iconBtnClass} title="Remove Link">
+        <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => runExec('unlink')} className={iconBtnClass} title="Remove Link">
           <Unlink className="w-4 h-4" />
         </button>
 
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
+            captureEditorSelection();
             if (onOpenMediaPicker) {
               onOpenMediaPicker((url, alt, title) => {
                 insertHtmlAtCursor(
@@ -763,6 +806,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={handleInsertTable}
           className={`${iconBtnClass} gap-0.5`}
           title="Insert Table"
@@ -775,7 +819,9 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
+            captureEditorSelection();
             if (onInsertFaqClick) {
               onInsertFaqClick();
             } else {
@@ -793,6 +839,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
 
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
             captureEditorSelection();
             setEditingLeadCardEl(null);
@@ -815,6 +862,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       <div className="bg-white border-b border-gray-200 px-2.5 py-1.5 flex items-center gap-1">
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => setSourceMode((prev) => !prev)}
           className={`${iconBtnClass} ${sourceMode ? 'bg-slate-900 text-white hover:bg-slate-800 hover:text-white' : ''}`}
           title="Toggle HTML Source Code"
@@ -823,6 +871,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         </button>
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => setFullscreen((prev) => !prev)}
           className={`${iconBtnClass} ${fullscreen ? 'bg-slate-200 text-slate-900' : ''}`}
           title="Toggle Fullscreen"
@@ -831,6 +880,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         </button>
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => onTogglePreview?.()}
           className={iconBtnClass}
           title="Preview Article"
@@ -839,6 +889,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         </button>
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={() => runExec('removeFormat')}
           className={iconBtnClass}
           title="Clear Formatting"
@@ -1044,13 +1095,35 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           aria-multiline="true"
           aria-label="Blog Content Editor"
           data-placeholder="Write your blog content here... Click anywhere to start typing."
+          onMouseDown={() => {
+            if (activeMenu) setActiveMenu(null);
+          }}
           onClick={(e) => {
             const target = e.target as HTMLElement | null;
             if (target?.closest('[data-cms-block="lead-form"]')) {
               return;
             }
-            if (target === editorRef.current) {
-              ensureEditableParagraph(true);
+            const sel = window.getSelection();
+            // Never reset or collapse an active text selection (e.g. after mouse drag across blocks or onto padding)
+            if (sel && !sel.isCollapsed) {
+              captureEditorSelection();
+              return;
+            }
+            const el = editorRef.current;
+            if (target === el && el) {
+              const lastEl = el.lastElementChild as HTMLElement | null;
+              const needsCaretFix =
+                !el.firstChild ||
+                lastEl?.getAttribute('contenteditable') === 'false' ||
+                !sel ||
+                sel.rangeCount === 0 ||
+                !el.contains(sel.anchorNode) ||
+                sel.anchorNode === el;
+              if (needsCaretFix) {
+                ensureEditableParagraph(true);
+              } else {
+                captureEditorSelection();
+              }
             } else {
               captureEditorSelection();
             }
@@ -1081,7 +1154,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
               setLeadFormPromptOpen(true);
             }
           }}
-          className={`cms-editor-surface ${
+          className={`cms-editor-surface select-text ${
             fullscreen ? 'flex-1 overflow-y-auto' : 'min-h-[600px]'
           } p-5 text-sm sm:text-base text-slate-800 leading-relaxed focus:outline-none [&_p]:my-2 [&_p]:min-h-[1.5em] [&_h2]:text-xl [&_h2]:font-bold [&_h2]:text-[#13294b] [&_h2]:mt-4 [&_h2]:mb-2 [&_h3]:text-lg [&_h3]:font-semibold [&_h3]:text-[#13294b] [&_h3]:mt-3 [&_h3]:mb-1.5 [&_h4]:text-base [&_h4]:font-semibold [&_h4]:text-[#13294b] [&_ul]:list-disc [&_ul]:pl-6 [&_ul]:my-2 [&_ol]:list-decimal [&_ol]:pl-6 [&_ol]:my-2 [&_blockquote]:border [&_blockquote]:border-slate-200 [&_blockquote]:bg-slate-50 [&_blockquote]:p-3 [&_blockquote]:rounded-lg [&_blockquote]:my-2 [&_table]:w-full [&_table]:border-collapse [&_table]:my-3 [&_th]:border [&_th]:border-gray-300 [&_th]:bg-slate-100 [&_th]:px-3 [&_th]:py-1.5 [&_td]:border [&_td]:border-gray-300 [&_td]:px-3 [&_td]:py-1.5 [&_a]:text-[#1a315b] [&_a]:underline [&_img]:max-h-64 [&_img]:rounded-lg [&_img]:my-2 [&_.cms-cta-marker]:my-3 [&_.cms-cta-marker]:p-3 [&_.cms-cta-marker]:rounded-lg [&_.cms-cta-marker]:bg-amber-50 [&_.cms-cta-marker]:border [&_.cms-cta-marker]:border-amber-300 [&_.cms-cta-marker]:text-xs [&_.cms-cta-marker]:text-[#13294b]`}
         />
