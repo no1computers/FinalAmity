@@ -25,6 +25,11 @@ interface DashboardStats {
   totalLeads: number;
 }
 
+interface DashboardDiagnostics {
+  hasSecretKey: boolean;
+  publicBlogReadOk: boolean;
+}
+
 interface AdminDashboardPageProps {
   onNavigate: (to: string) => void;
 }
@@ -32,6 +37,7 @@ interface AdminDashboardPageProps {
 export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNavigate }) => {
   const { authFetch } = useAdminAuth();
   const [stats, setStats] = useState<DashboardStats | null>(null);
+  const [diagnostics, setDiagnostics] = useState<DashboardDiagnostics | null>(null);
   const [recentBlogs, setRecentBlogs] = useState<BlogPostRecord[]>([]);
   const [recentLeads, setRecentLeads] = useState<AdminLeadRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -45,6 +51,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
       .then(
         (data: {
           ok?: boolean;
+          diagnostics?: DashboardDiagnostics;
           stats?: DashboardStats;
           recentBlogs?: BlogPostRecord[];
           recentLeads?: AdminLeadRecord[];
@@ -55,6 +62,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
             setError(data.error || 'Could not load dashboard metrics.');
             return;
           }
+          setDiagnostics(data.diagnostics || null);
           setStats(data.stats);
           setRecentBlogs(data.recentBlogs || []);
           setRecentLeads(data.recentLeads || []);
@@ -109,6 +117,29 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
 
   return (
     <div className="space-y-6">
+      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk) && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-amber-900">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">Supabase Public Access Setup Needed</p>
+              <p className="text-amber-800 mt-0.5">
+                {!diagnostics.publicBlogReadOk
+                  ? 'Supabase RLS is currently blocking public reads for published blogs. Set SUPABASE_API_KEY (sb_secret_...) on your server or run the SQL migration script in Settings.'
+                  : 'Server is running without a Supabase Secret Key (sb_secret_...). Run the SQL migration script in Settings so public visitors can always see newly published blogs.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/admin/settings')}
+            className="px-3.5 py-2 rounded-lg bg-amber-900 text-white font-semibold text-xs shrink-0 hover:bg-amber-950 cursor-pointer"
+          >
+            Open Settings &amp; SQL Script
+          </button>
+        </div>
+      )}
+
       {/* Live Metric Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
         {statCards.map((card) => {

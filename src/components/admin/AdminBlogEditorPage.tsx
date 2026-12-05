@@ -158,13 +158,17 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
     ])
       .then(async ([bRes, cRes, aRes]) => {
         if (!active) return;
-        const bJson = (await bRes.json()) as { ok?: boolean; posts?: BlogPostRecord[] };
-        const cJson = (await cRes.json()) as { ok?: boolean; categories?: BlogCategory[] };
-        const aJson = (await aRes.json()) as { ok?: boolean; authors?: BlogAuthor[] };
+        const bJson = await safeParseJsonResponse<{ ok?: boolean; posts?: BlogPostRecord[]; error?: string }>(bRes);
+        const cJson = await safeParseJsonResponse<{ ok?: boolean; categories?: BlogCategory[] }>(cRes);
+        const aJson = await safeParseJsonResponse<{ ok?: boolean; authors?: BlogAuthor[] }>(aRes);
 
-        const allPosts = bJson.posts || [];
-        const cats = cJson.categories || [];
-        const auths = aJson.authors || [];
+        if (!bRes.ok || !bJson?.ok) {
+          setFeedback({ type: 'err', msg: bJson?.error || 'Could not load blog details from server.' });
+        }
+
+        const allPosts = bJson?.posts || [];
+        const cats = cJson?.categories || [];
+        const auths = aJson?.authors || [];
 
         setExistingSlugs(allPosts.map((p) => ({ id: p.id, slug: p.slug })));
         setCategories(cats);
@@ -285,7 +289,7 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
       if (!featuredImageTitle && result.asset?.title) {
         setFeaturedImageTitle(result.asset.title);
       }
-      setImageFeedback({ type: 'ok', msg: 'Featured image uploaded to Supabase Storage.' });
+      setImageFeedback({ type: 'ok', msg: 'Featured image uploaded & ready.' });
     } finally {
       setUploadingImage(false);
       if (featuredFileRef.current) featuredFileRef.current.value = '';
@@ -307,14 +311,14 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
           description: `${trimmed} articles for ${UNIVERSITY_BRAND.universityName}`,
         }),
       });
-      const data = (await res.json()) as { ok?: boolean; category?: BlogCategory; error?: string };
-      if (res.ok && data.ok && data.category) {
+      const data = await safeParseJsonResponse<{ ok?: boolean; category?: BlogCategory; error?: string }>(res);
+      if (res.ok && data?.ok && data.category) {
         setCategories((prev) => [...prev, data.category!]);
         setCategoryId(data.category.id);
         setNewCategoryName('');
         setAddingCategory(false);
       } else {
-        setFeedback({ type: 'err', msg: data.error || 'Could not create category.' });
+        setFeedback({ type: 'err', msg: data?.error || 'Could not create category.' });
       }
     } finally {
       setCreatingCategory(false);
@@ -335,14 +339,14 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
           role: newAuthorRole.trim() || 'Academic Advisor',
         }),
       });
-      const data = (await res.json()) as { ok?: boolean; author?: BlogAuthor; error?: string };
-      if (res.ok && data.ok && data.author) {
+      const data = await safeParseJsonResponse<{ ok?: boolean; author?: BlogAuthor; error?: string }>(res);
+      if (res.ok && data?.ok && data.author) {
         setAuthors((prev) => [...prev, data.author!]);
         setAuthorId(data.author.id);
         setNewAuthorName('');
         setAddingAuthor(false);
       } else {
-        setFeedback({ type: 'err', msg: data.error || 'Could not add author.' });
+        setFeedback({ type: 'err', msg: data?.error || 'Could not add author.' });
       }
     } finally {
       setCreatingAuthor(false);

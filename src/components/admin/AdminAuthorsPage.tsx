@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { Plus, Edit3, Trash2, Upload, Loader2, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { BlogAuthor } from '../../data/blogData';
+import { safeParseJsonResponse, uploadCmsImageFile } from '../../utils/imageUpload';
 import { useAdminAuth } from './AdminAuthContext';
 
 export const AdminAuthorsPage: React.FC = () => {
@@ -21,8 +22,8 @@ export const AdminAuthorsPage: React.FC = () => {
     setLoading(true);
     try {
       const res = await authFetch('/api/admin/authors');
-      const data = (await res.json()) as { ok?: boolean; authors?: BlogAuthor[] };
-      if (data.ok && Array.isArray(data.authors)) setAuthors(data.authors);
+      const data = await safeParseJsonResponse<{ ok?: boolean; authors?: BlogAuthor[] }>(res);
+      if (data?.ok && Array.isArray(data.authors)) setAuthors(data.authors);
     } finally {
       setLoading(false);
     }
@@ -43,29 +44,19 @@ export const AdminAuthorsPage: React.FC = () => {
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 4 * 1024 * 1024) {
-      setFeedback({ type: 'err', msg: 'Author image must be under 4 MB.' });
-      return;
-    }
+    setFeedback(null);
     setUploading(true);
     try {
-      const base64 = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(new Error('Read error'));
-        reader.readAsDataURL(file);
+      const result = await uploadCmsImageFile(authFetch, file, {
+        title: `${name.trim() || 'Author'} Avatar`,
+        altText: `${name.trim() || 'Author'} Avatar`,
       });
-      const res = await authFetch('/api/blog-admin/upload-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dataBase64: base64, title: `${name || 'Author'} Avatar` }),
-      });
-      const data = (await res.json()) as { ok?: boolean; url?: string; error?: string };
-      if (!res.ok || !data.url) {
-        setFeedback({ type: 'err', msg: data.error || 'Failed to upload author image.' });
+      if (!result.ok || !result.url) {
+        setFeedback({ type: 'err', msg: result.error || 'Failed to upload author image.' });
         return;
       }
-      setAvatarUrl(data.url);
+      setAvatarUrl(result.url);
+      setFeedback({ type: 'ok', msg: 'Author avatar uploaded.' });
     } finally {
       setUploading(false);
       if (fileRef.current) fileRef.current.value = '';
@@ -81,47 +72,55 @@ export const AdminAuthorsPage: React.FC = () => {
     }
 
     setSaving(true);
-    const endpoint = editingId
-      ? `/api/admin/authors/${encodeURIComponent(editingId)}`
-      : '/api/admin/authors';
-    const res = await authFetch(endpoint, {
-      method: editingId ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: name.trim(),
-        role: role.trim(),
-        avatar_url: avatarUrl.trim(),
-        bio: bio.trim(),
-      }),
-    });
-    const data = (await res.json()) as { ok?: boolean; error?: string };
-    setSaving(false);
+    try {
+      const endpoint = editingId
+        ? `/api/admin/authors/${encodeURIComponent(editingId)}`
+        : '/api/admin/authors';
+      const res = await authFetch(endpoint, {
+        method: editingId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(),
+          role: role.trim(),
+          avatar_url: avatarUrl.trim(),
+          bio: bio.trim(),
+        }),
+      });
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data?.ok) {
+        setFeedback({ type: 'err', msg: data?.error || 'Failed to save author.' });
+        return;
+      }
 
-    if (!res.ok || !data.ok) {
-      setFeedback({ type: 'err', msg: data.error || 'Failed to save author.' });
-      return;
+      setFeedback({ type: 'ok', msg: editingId ? 'Author updated.' : 'Author created.' });
+      resetForm();
+      loadAuthors();
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while saving author.' });
+    } finally {
+      setSaving(false);
     }
-
-    setFeedback({ type: 'ok', msg: editingId ? 'Author updated.' : 'Author created.' });
-    resetForm();
-    loadAuthors();
   };
 
   const handleDelete = async (author: BlogAuthor) => {
     setFeedback(null);
-    const res = await authFetch(`/api/admin/authors/${encodeURIComponent(author.id)}`, {
-      method: 'DELETE',
-    });
-    const data = (await res.json()) as { ok?: boolean; error?: string };
-    if (!res.ok || !data.ok) {
-      setFeedback({
-        type: 'err',
-        msg: data.error || 'Cannot delete author with existing blog associations.',
+    try {
+      const res = await authFetch(`/api/admin/authors/${encodeURIComponent(author.id)}`, {
+        method: 'DELETE',
       });
-      return;
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data?.ok) {
+        setFeedback({
+          type: 'err',
+          msg: data?.error || 'Cannot delete author with existing blog associations.',
+        });
+        return;
+      }
+      setFeedback({ type: 'ok', msg: `Removed author "${author.name}".` });
+      loadAuthors();
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while deleting author.' });
     }
-    setFeedback({ type: 'ok', msg: `Removed author "${author.name}".` });
-    loadAuthors();
   };
 
   return (
@@ -177,7 +176,7 @@ export const AdminAuthorsPage: React.FC = () => {
             <input
               ref={fileRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif"
+              accept="image/*"
               onChange={handleAvatarUpload}
               className="hidden"
             />

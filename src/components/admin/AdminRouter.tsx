@@ -18,17 +18,29 @@ interface AdminRouterProps {
 }
 
 export const AdminRouter: React.FC<AdminRouterProps> = ({ pathname, onNavigate }) => {
-  const { token, user } = useAdminAuth();
+  const { token, user, checkingSession } = useAdminAuth();
   const cleanPath = pathname.replace(/\/+$/, '') || '/admin';
   const isAuthenticated = Boolean(token && user);
 
   useEffect(() => {
+    if (checkingSession) return;
     if (!isAuthenticated && cleanPath !== '/admin/login') {
       onNavigate('/admin/login');
     } else if (isAuthenticated && cleanPath === '/admin/login') {
       onNavigate('/admin/');
     }
-  }, [isAuthenticated, cleanPath, onNavigate]);
+  }, [checkingSession, isAuthenticated, cleanPath, onNavigate]);
+
+  if (checkingSession && !isAuthenticated) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+        <div className="text-center space-y-2">
+          <div className="w-7 h-7 border-2 border-[#13294b] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-xs font-medium text-slate-600">Restoring admin session...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!isAuthenticated) {
     return <AdminLoginPage onNavigate={onNavigate} />;

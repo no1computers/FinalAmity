@@ -8,3 +8,4 @@ coverage/
 !.env.example
 /data/
 .backup-legacy-blog/
+.cms-runtime-cache.json

@@ -25,6 +25,7 @@ const BLOG_STORAGE_BUCKET = 'blog-images';
 const CMS_META_BUCKET = 'cms-meta';
 const CMS_META_OBJECT = `${WEBSITE_ID}/cms-data.json`;
 const LOCAL_BLOG_UPLOADS_DIR = path.resolve(__dirname, 'public', 'blog-images', 'uploads');
+const CMS_RUNTIME_CACHE_FILE = path.resolve(__dirname, '.cms-runtime-cache.json');
 
 interface RateBucket {
   count: number;
@@ -593,9 +594,95 @@ function createDefaultCmsStore(): CmsStoreData {
   };
 }
 
+interface CmsRuntimeCache {
+  cmsStore?: Partial<CmsStoreData>;
+  publishedPostsMirror?: Record<string, EnrichedBlogPost>;
+  updatedAt?: string;
+}
+
+function normalizeCmsStore(parsed: Partial<CmsStoreData> | undefined): CmsStoreData {
+  const defaults = createDefaultCmsStore();
+  if (!parsed) return defaults;
+  return {
+    categories: Array.isArray(parsed.categories) ? parsed.categories : defaults.categories,
+    authors: Array.isArray(parsed.authors) ? parsed.authors : defaults.authors,
+    media: parsed.media && typeof parsed.media === 'object' ? parsed.media : {},
+    postExtras:
+      parsed.postExtras && typeof parsed.postExtras === 'object' ? parsed.postExtras : {},
+    slugRedirects:
+      parsed.slugRedirects && typeof parsed.slugRedirects === 'object'
+        ? parsed.slugRedirects
+        : {},
+    pendingAdminApprovals: Array.isArray(parsed.pendingAdminApprovals)
+      ? parsed.pendingAdminApprovals.filter(
+          (item) => item && Date.parse(item.expires_at) > Date.now()
+        )
+      : [],
+    settings: parsed.settings
+      ? { ...defaults.settings, ...parsed.settings, website_id: WEBSITE_ID }
+      : defaults.settings,
+  };
+}
+
+function readRuntimeCache(): CmsRuntimeCache {
+  try {
+    if (!fs.existsSync(CMS_RUNTIME_CACHE_FILE)) return {};
+    const raw = fs.readFileSync(CMS_RUNTIME_CACHE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as CmsRuntimeCache;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeRuntimeCache(updater: (prev: CmsRuntimeCache) => CmsRuntimeCache): void {
+  try {
+    const prev = readRuntimeCache();
+    const next = updater(prev);
+    fs.writeFileSync(
+      CMS_RUNTIME_CACHE_FILE,
+      JSON.stringify({ ...next, updatedAt: new Date().toISOString() }),
+      'utf8'
+    );
+  } catch {
+    // Non-fatal if filesystem is read-only
+  }
+}
+
+function syncPublishedPostsMirror(
+  posts: EnrichedBlogPost[],
+  opts?: { replaceAll?: boolean; removeIds?: string[] }
+): void {
+  writeRuntimeCache((prev) => {
+    const mirror: Record<string, EnrichedBlogPost> = opts?.replaceAll
+      ? {}
+      : { ...(prev.publishedPostsMirror || {}) };
+
+    if (opts?.removeIds) {
+      for (const id of opts.removeIds) {
+        delete mirror[id];
+      }
+    }
+
+    for (const post of posts) {
+      if (!post?.id || (post.website_id && post.website_id !== WEBSITE_ID)) continue;
+      if (post.status === 'published') {
+        mirror[post.id] = post;
+      } else {
+        delete mirror[post.id];
+      }
+    }
+
+    return {
+      ...prev,
+      publishedPostsMirror: mirror,
+    };
+  });
+}
+
 async function ensureCmsMetaBucket(): Promise<void> {
   const cfg = getSupabaseConfig();
-  if (!cfg.storageUrl || !cfg.secretKey) return;
+  if (!cfg.storageUrl || !hasTrueSecretKey(cfg)) return;
   const check = await fetch(`${cfg.storageUrl}/bucket/${CMS_META_BUCKET}`, {
     headers: {
       apikey: cfg.secretKey,
@@ -623,7 +710,14 @@ async function ensureCmsMetaBucket(): Promise<void> {
 
 async function readCmsStore(): Promise<CmsStoreData> {
   const cfg = getSupabaseConfig();
-  if (!cfg.storageUrl || !cfg.secretKey) return createDefaultCmsStore();
+  const cached = readRuntimeCache().cmsStore;
+
+  if (!cfg.storageUrl || !hasTrueSecretKey(cfg)) {
+    if (cached) return normalizeCmsStore(cached);
+    const defaults = createDefaultCmsStore();
+    writeRuntimeCache((prev) => ({ ...prev, cmsStore: defaults }));
+    return defaults;
+  }
 
   try {
     const res = await fetch(`${cfg.storageUrl}/object/authenticated/${CMS_META_BUCKET}/${CMS_META_OBJECT}`, {
@@ -633,37 +727,24 @@ async function readCmsStore(): Promise<CmsStoreData> {
       },
     });
     if (!res.ok) {
-      const defaults = createDefaultCmsStore();
+      if (cached && res.status !== 404) {
+        return normalizeCmsStore(cached);
+      }
+      const defaults = cached ? normalizeCmsStore(cached) : createDefaultCmsStore();
       await writeCmsStoreDirect(defaults);
       return defaults;
     }
     const parsed = (await res.json()) as Partial<CmsStoreData>;
-    const defaults = createDefaultCmsStore();
-    return {
-      categories: Array.isArray(parsed.categories) ? parsed.categories : defaults.categories,
-      authors: Array.isArray(parsed.authors) ? parsed.authors : defaults.authors,
-      media: parsed.media && typeof parsed.media === 'object' ? parsed.media : {},
-      postExtras:
-        parsed.postExtras && typeof parsed.postExtras === 'object' ? parsed.postExtras : {},
-      slugRedirects:
-        parsed.slugRedirects && typeof parsed.slugRedirects === 'object'
-          ? parsed.slugRedirects
-          : {},
-      pendingAdminApprovals: Array.isArray(parsed.pendingAdminApprovals)
-        ? parsed.pendingAdminApprovals.filter(
-            (item) => item && Date.parse(item.expires_at) > Date.now()
-          )
-        : [],
-      settings: parsed.settings
-        ? { ...defaults.settings, ...parsed.settings, website_id: WEBSITE_ID }
-        : defaults.settings,
-    };
+    const normalized = normalizeCmsStore(parsed);
+    writeRuntimeCache((prev) => ({ ...prev, cmsStore: normalized }));
+    return normalized;
   } catch {
-    return createDefaultCmsStore();
+    return cached ? normalizeCmsStore(cached) : createDefaultCmsStore();
   }
 }
 
 async function writeCmsStoreDirect(data: CmsStoreData): Promise<void> {
+  writeRuntimeCache((prev) => ({ ...prev, cmsStore: data }));
   const cfg = getSupabaseConfig();
   if (!cfg.storageUrl || !hasTrueSecretKey(cfg)) return;
   await ensureCmsMetaBucket();
@@ -708,11 +789,12 @@ async function getTableColumns(tableName: string): Promise<Set<string>> {
   }
 
   const cfg = getSupabaseConfig();
-  if (!cfg.restUrl || !cfg.secretKey) return new Set();
+  const apiKey = cfg.secretKey || cfg.publishableKey;
+  if (!cfg.restUrl || !apiKey) return new Set();
   try {
     const res = await fetch(`${cfg.restUrl}/`, {
       headers: {
-        apikey: cfg.secretKey,
+        apikey: apiKey,
         Accept: 'application/openapi+json',
       },
     });
@@ -729,67 +811,202 @@ async function getTableColumns(tableName: string): Promise<Set<string>> {
   }
 }
 
-async function verifyMasterOrWebsiteAdmin(
+const ADMIN_REFRESH_COOKIE = 'amity_cms_rt';
+
+function readCookieValue(req: Request, name: string): string {
+  const raw = req.get('cookie') || '';
+  if (!raw) return '';
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return '';
+}
+
+function setAdminRefreshCookie(req: Request, res: Response, refreshToken: string) {
+  if (!refreshToken) return;
+  const isHttps =
+    req.secure ||
+    req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase() === 'https';
+  const parts = [
+    `${ADMIN_REFRESH_COOKIE}=${encodeURIComponent(refreshToken)}`,
+    'Path=/api/blog-admin',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${30 * 24 * 60 * 60}`,
+  ];
+  if (isHttps) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearAdminRefreshCookie(req: Request, res: Response) {
+  const isHttps =
+    req.secure ||
+    req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase() === 'https';
+  const parts = [
+    `${ADMIN_REFRESH_COOKIE}=`,
+    'Path=/api/blog-admin',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  if (isHttps) parts.push('Secure');
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+type AdminVerificationResult =
+  | { status: 'ok'; admin: AuthenticatedAdmin }
+  | { status: 'expired'; error: string }
+  | { status: 'denied'; error: string }
+  | { status: 'upstream'; error: string };
+
+async function verifyMasterOrWebsiteAdminDetailed(
   accessToken: string
-): Promise<AuthenticatedAdmin | null> {
+): Promise<AdminVerificationResult> {
   const cfg = getSupabaseConfig();
   const authApiKey = cfg.publishableKey || cfg.secretKey;
-  if (!cfg.authUrl || !cfg.restUrl || !authApiKey) return null;
+  if (!cfg.authUrl || !cfg.restUrl || !authApiKey) {
+    return { status: 'upstream', error: 'Supabase Auth is not configured.' };
+  }
 
-  const userRes = await fetch(`${cfg.authUrl}/user`, {
-    headers: {
-      apikey: authApiKey,
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
-  if (!userRes.ok) return null;
+  let userRes: globalThis.Response | null = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const r = await fetch(`${cfg.authUrl}/user`, {
+        headers: {
+          apikey: authApiKey,
+          Authorization: `Bearer ${accessToken}`,
+        },
+      });
+      userRes = r;
+      if (r.ok || r.status < 500) break;
+    } catch {
+      if (attempt === 1) {
+        return { status: 'upstream', error: 'Could not reach Supabase Auth.' };
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+
+  if (!userRes) {
+    return { status: 'upstream', error: 'Could not verify authentication with Supabase.' };
+  }
+  if (userRes.status === 401 || userRes.status === 403) {
+    return { status: 'expired', error: 'Admin session expired. Please sign in again.' };
+  }
+  if (!userRes.ok) {
+    return { status: 'upstream', error: 'Temporary Supabase Auth issue. Please retry.' };
+  }
+
   const userData = (await userRes.json()) as { id?: string; email?: string };
-  if (!userData.id || !userData.email) return null;
+  if (!userData.id || !userData.email) {
+    return { status: 'expired', error: 'Invalid authentication session.' };
+  }
 
-  const hasTrueSecretKey = Boolean(
-    cfg.secretKey && !cfg.secretKey.startsWith('sb_publishable_')
-  );
-  const primaryHeaders = hasTrueSecretKey
+  const secretReady = hasTrueSecretKey(cfg);
+  const primaryHeaders = secretReady
     ? buildSupabaseHeaders(cfg.secretKey)
     : buildSupabaseHeaders(authApiKey, accessToken);
   const userJwtHeaders = buildSupabaseHeaders(authApiKey, accessToken);
 
-  async function queryWithFallback(pathAndQuery: string): Promise<Array<Record<string, unknown>>> {
-    const first = await fetch(`${cfg.restUrl}${pathAndQuery}`, { headers: primaryHeaders });
-    if (first.ok) {
-      const rows = (await first.json()) as Array<Record<string, unknown>>;
-      if (Array.isArray(rows) && rows.length > 0) return rows;
-    }
-    if (hasTrueSecretKey) {
-      const fallback = await fetch(`${cfg.restUrl}${pathAndQuery}`, { headers: userJwtHeaders });
-      if (fallback.ok) {
-        const rows = (await fallback.json()) as Array<Record<string, unknown>>;
-        if (Array.isArray(rows)) return rows;
+  async function queryWithFallback(
+    pathAndQuery: string
+  ): Promise<{ ok: boolean; rows: Array<Record<string, unknown>> }> {
+    let sawServerError = false;
+    const candidates = secretReady ? [primaryHeaders, userJwtHeaders] : [userJwtHeaders];
+    for (const headers of candidates) {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const res = await fetch(`${cfg.restUrl}${pathAndQuery}`, { headers });
+          if (res.ok) {
+            const rows = (await res.json()) as Array<Record<string, unknown>>;
+            if (Array.isArray(rows) && rows.length > 0) return { ok: true, rows };
+            break;
+          }
+          if (res.status >= 500) {
+            sawServerError = true;
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            continue;
+          }
+          break;
+        } catch {
+          sawServerError = true;
+          await new Promise((resolve) => setTimeout(resolve, 150));
+        }
       }
     }
-    return [];
+    return { ok: !sawServerError, rows: [] };
   }
 
-  const siteRows = (await queryWithFallback(
-    `/websites?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&is_active=eq.true&select=website_id,website_name`
-  )) as Array<{ website_id: string }>;
-  if (siteRows.length === 0) return null;
+  const [siteQuery, adminQuery] = await Promise.all([
+    queryWithFallback(
+      `/websites?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&select=website_id,website_name,is_active`
+    ),
+    queryWithFallback(
+      `/blog_admins?user_id=eq.${encodeURIComponent(userData.id)}&select=user_id,role,website_id`
+    ),
+  ]);
 
-  const adminRows = (await queryWithFallback(
-    `/blog_admins?user_id=eq.${encodeURIComponent(userData.id)}&select=user_id,role,website_id`
-  )) as Array<{ user_id: string; role: string; website_id: string | null }>;
+  if (!siteQuery.ok || !adminQuery.ok) {
+    return {
+      status: 'upstream',
+      error: 'Temporary database verification error. Please retry.',
+    };
+  }
 
+  const siteRows = siteQuery.rows as Array<{ website_id: string; is_active?: boolean }>;
+  if (siteRows.some((s) => s.website_id === WEBSITE_ID && s.is_active === false)) {
+    return {
+      status: 'denied',
+      error: `Access denied for ${UNIVERSITY_NAME} (${WEBSITE_ID}) CMS.`,
+    };
+  }
+  if (secretReady && siteRows.length === 0) {
+    return {
+      status: 'denied',
+      error: `Access denied for ${UNIVERSITY_NAME} (${WEBSITE_ID}) CMS.`,
+    };
+  }
+
+  const adminRows = adminQuery.rows as Array<{
+    user_id: string;
+    role: string;
+    website_id: string | null;
+  }>;
   const authorized = adminRows.find(
     (row) => row.role === 'master_admin' || row.website_id === WEBSITE_ID
   );
-  if (!authorized) return null;
+  if (!authorized) {
+    return {
+      status: 'denied',
+      error: `Access denied for ${UNIVERSITY_NAME} (${WEBSITE_ID}) CMS.`,
+    };
+  }
 
   return {
-    id: userData.id,
-    email: userData.email,
-    role: authorized.role,
-    accessToken,
+    status: 'ok',
+    admin: {
+      id: userData.id,
+      email: userData.email,
+      role: authorized.role,
+      accessToken,
+    },
   };
+}
+
+async function verifyMasterOrWebsiteAdmin(
+  accessToken: string
+): Promise<AuthenticatedAdmin | null> {
+  const result = await verifyMasterOrWebsiteAdminDetailed(accessToken);
+  return result.status === 'ok' ? result.admin : null;
 }
 
 async function requireBlogAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
@@ -797,6 +1014,7 @@ async function requireBlogAdmin(req: AuthedRequest, res: Response, next: NextFun
   if (!authHeader.startsWith('Bearer ')) {
     return res.status(401).json({
       ok: false,
+      code: 'AUTH_REQUIRED',
       error: 'Administrator authentication required.',
     });
   }
@@ -805,19 +1023,33 @@ async function requireBlogAdmin(req: AuthedRequest, res: Response, next: NextFun
   if (!token) {
     return res.status(401).json({
       ok: false,
+      code: 'AUTH_REQUIRED',
       error: 'Invalid authentication token.',
     });
   }
 
   try {
-    const admin = await verifyMasterOrWebsiteAdmin(token);
-    if (!admin) {
-      return res.status(403).json({
+    const result = await verifyMasterOrWebsiteAdminDetailed(token);
+    if (result.status === 'expired') {
+      return res.status(401).json({
         ok: false,
-        error: `Access denied for ${UNIVERSITY_NAME} (${WEBSITE_ID}) CMS.`,
+        code: 'SESSION_EXPIRED',
+        error: result.error,
       });
     }
-    req.blogAdmin = admin;
+    if (result.status === 'upstream') {
+      return res.status(502).json({
+        ok: false,
+        error: result.error,
+      });
+    }
+    if (result.status === 'denied') {
+      return res.status(403).json({
+        ok: false,
+        error: result.error,
+      });
+    }
+    req.blogAdmin = result.admin;
     return next();
   } catch {
     return res.status(502).json({
@@ -887,7 +1119,7 @@ function enrichPostRow(row: BlogPostRow, store: CmsStoreData): EnrichedBlogPost 
 
 async function promoteDueScheduledPosts(): Promise<number> {
   const cfg = getSupabaseConfig();
-  if (!cfg.restUrl || !cfg.secretKey) return 0;
+  if (!cfg.restUrl || !hasTrueSecretKey(cfg)) return 0;
 
   try {
     const store = await readCmsStore();
@@ -936,30 +1168,118 @@ async function promoteDueScheduledPosts(): Promise<number> {
   }
 }
 
+function getMirroredPublishedPosts(store: CmsStoreData): EnrichedBlogPost[] {
+  const mirror = readRuntimeCache().publishedPostsMirror || {};
+  return Object.values(mirror)
+    .filter((p) => p && p.website_id === WEBSITE_ID && p.status === 'published')
+    .map((p) => {
+      const rowShape: BlogPostRow = {
+        id: p.id,
+        website_id: p.website_id,
+        title: p.title,
+        slug: p.slug,
+        excerpt: p.excerpt,
+        content: p.content,
+        featured_image_url: p.featured_image_url,
+        meta_title: p.meta_title,
+        meta_description: p.meta_description,
+        focus_keyword: p.focus_keyword,
+        canonical_url: p.canonical_url,
+        status: 'published',
+        created_by: p.created_by,
+        published_at: p.published_at,
+        created_at: p.created_at,
+        updated_at: p.updated_at,
+      };
+      return enrichPostRow(rowShape, store);
+    })
+    .filter((p) => p.status === 'published')
+    .sort((a, b) => {
+      const ta = Date.parse(a.published_at || a.created_at || '') || 0;
+      const tb = Date.parse(b.published_at || b.created_at || '') || 0;
+      return tb - ta;
+    });
+}
+
 async function fetchPublishedAmityPosts(): Promise<EnrichedBlogPost[]> {
   await promoteDueScheduledPosts();
   const cfg = getSupabaseConfig();
   const readKey = cfg.secretKey || cfg.publishableKey;
-  if (!cfg.restUrl || !readKey) return [];
+  const store = await readCmsStore();
+
+  if (!cfg.restUrl || !readKey) {
+    return getMirroredPublishedPosts(store);
+  }
 
   const endpoint = `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
     WEBSITE_ID
   )}&status=eq.published&order=published_at.desc.nullslast,created_at.desc&select=*`;
 
   try {
-    const [res, store] = await Promise.all([
-      fetch(endpoint, { headers: buildSupabaseHeaders(readKey) }),
-      readCmsStore(),
-    ]);
-    if (!res.ok) return [];
+    const res = await fetch(endpoint, { headers: buildSupabaseHeaders(readKey) });
+    if (!res.ok) {
+      return getMirroredPublishedPosts(store);
+    }
     const rows = (await res.json()) as BlogPostRow[];
-    if (!Array.isArray(rows)) return [];
-    return rows
+    if (!Array.isArray(rows)) {
+      return getMirroredPublishedPosts(store);
+    }
+    const enriched = rows
       .filter((r) => r.website_id === WEBSITE_ID && r.status === 'published')
       .map((r) => enrichPostRow(r, store))
       .filter((p) => p.status === 'published');
+
+    if (enriched.length > 0) {
+      syncPublishedPostsMirror(enriched, { replaceAll: true });
+      return enriched;
+    }
+
+    if (hasTrueSecretKey(cfg)) {
+      syncPublishedPostsMirror([], { replaceAll: true });
+      return [];
+    }
+
+    // Production without a service/secret key: Supabase RLS may silently return [] on anon read
+    return getMirroredPublishedPosts(store);
   } catch {
-    return [];
+    return getMirroredPublishedPosts(store);
+  }
+}
+
+async function getAdminDatabaseDiagnostics(publishedBlogCountFromAdmin?: number): Promise<{
+  hasSecretKey: boolean;
+  publicBlogReadOk: boolean;
+}> {
+  const cfg = getSupabaseConfig();
+  const secretOk = hasTrueSecretKey(cfg);
+  if (secretOk) {
+    return { hasSecretKey: true, publicBlogReadOk: true };
+  }
+  const pubKey = cfg.publishableKey || cfg.secretKey;
+  if (!cfg.restUrl || !pubKey) {
+    return { hasSecretKey: false, publicBlogReadOk: false };
+  }
+  try {
+    const anonRes = await fetch(
+      `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
+        WEBSITE_ID
+      )}&status=eq.published&select=id&limit=1`,
+      { headers: buildSupabaseHeaders(pubKey) }
+    );
+    if (!anonRes.ok) {
+      return { hasSecretKey: false, publicBlogReadOk: false };
+    }
+    const rows = (await anonRes.json()) as Array<{ id: string }>;
+    const blockedByRls =
+      typeof publishedBlogCountFromAdmin === 'number' &&
+      publishedBlogCountFromAdmin > 0 &&
+      (!Array.isArray(rows) || rows.length === 0);
+    return {
+      hasSecretKey: false,
+      publicBlogReadOk: !blockedByRls,
+    };
+  } catch {
+    return { hasSecretKey: false, publicBlogReadOk: false };
   }
 }
 
@@ -1563,10 +1883,11 @@ async function startServer() {
 
   app.get('/api/health', (_req: Request, res: Response) => {
     const cfg = getSupabaseConfig();
-    const databaseConfigured = Boolean(cfg.restUrl && cfg.secretKey);
+    const databaseConfigured = Boolean(cfg.restUrl && (cfg.secretKey || cfg.publishableKey));
     res.json({
       ok: true,
       databaseConfigured,
+      hasSecretKey: hasTrueSecretKey(cfg),
       provider: databaseConfigured ? 'supabase' : 'none',
       websiteId: WEBSITE_ID,
       websiteName: WEBSITE_NAME,
@@ -1744,6 +2065,8 @@ async function startServer() {
 
       const authData = (await tokenRes.json()) as {
         access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
         user?: { id?: string; email?: string };
       };
 
@@ -1751,17 +2074,27 @@ async function startServer() {
         return res.status(401).json({ ok: false, error: 'Authentication failed.' });
       }
 
-      const admin = await verifyMasterOrWebsiteAdmin(authData.access_token);
-      if (!admin) {
+      const verifyRes = await verifyMasterOrWebsiteAdminDetailed(authData.access_token);
+      if (verifyRes.status !== 'ok') {
+        if (verifyRes.status === 'upstream') {
+          return res.status(502).json({ ok: false, error: verifyRes.error });
+        }
         return res.status(403).json({
           ok: false,
           error: `Account ${email} is not authorized to manage ${UNIVERSITY_NAME} (${WEBSITE_ID}) blogs.`,
         });
       }
 
+      const admin = verifyRes.admin;
+      if (authData.refresh_token) {
+        setAdminRefreshCookie(req, res, authData.refresh_token);
+      }
+
       return res.json({
         ok: true,
         token: authData.access_token,
+        refreshToken: authData.refresh_token || null,
+        expiresIn: typeof authData.expires_in === 'number' ? authData.expires_in : 3600,
         user: {
           id: admin.id,
           email: admin.email,
@@ -1776,6 +2109,94 @@ async function startServer() {
         error: 'Could not reach Supabase Auth. Please try again.',
       });
     }
+  });
+
+  app.post('/api/blog-admin/refresh', checkSameOrigin, authLimiter, async (req: Request, res: Response) => {
+    const bodyToken =
+      isPlainObject(req.body) && typeof req.body.refreshToken === 'string'
+        ? req.body.refreshToken.trim()
+        : '';
+    const cookieToken = readCookieValue(req, ADMIN_REFRESH_COOKIE);
+    const refreshToken = bodyToken || cookieToken;
+    if (!refreshToken) {
+      return res.status(401).json({
+        ok: false,
+        code: 'NO_REFRESH_TOKEN',
+        error: 'Session expired. Please sign in again.',
+      });
+    }
+
+    const cfg = getSupabaseConfig();
+    const authApiKey = cfg.publishableKey || cfg.secretKey;
+    if (!cfg.authUrl || !authApiKey) {
+      return res.status(503).json({ ok: false, error: 'Supabase Auth is not configured.' });
+    }
+
+    try {
+      const tokenRes = await fetch(`${cfg.authUrl}/token?grant_type=refresh_token`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: authApiKey,
+        },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
+
+      if (!tokenRes.ok) {
+        clearAdminRefreshCookie(req, res);
+        return res.status(401).json({
+          ok: false,
+          code: 'REFRESH_EXPIRED',
+          error: 'Session expired. Please sign in again.',
+        });
+      }
+
+      const authData = (await tokenRes.json()) as {
+        access_token?: string;
+        refresh_token?: string;
+        expires_in?: number;
+      };
+      if (!authData.access_token) {
+        clearAdminRefreshCookie(req, res);
+        return res.status(401).json({ ok: false, error: 'Could not refresh session.' });
+      }
+
+      const verifyRes = await verifyMasterOrWebsiteAdminDetailed(authData.access_token);
+      if (verifyRes.status === 'upstream') {
+        return res.status(502).json({ ok: false, error: verifyRes.error });
+      }
+      if (verifyRes.status !== 'ok') {
+        clearAdminRefreshCookie(req, res);
+        return res.status(403).json({ ok: false, error: verifyRes.error });
+      }
+
+      const nextRefresh = authData.refresh_token || refreshToken;
+      setAdminRefreshCookie(req, res, nextRefresh);
+
+      return res.json({
+        ok: true,
+        token: authData.access_token,
+        refreshToken: nextRefresh,
+        expiresIn: typeof authData.expires_in === 'number' ? authData.expires_in : 3600,
+        user: {
+          id: verifyRes.admin.id,
+          email: verifyRes.admin.email,
+          role: verifyRes.admin.role,
+          websiteId: WEBSITE_ID,
+          websiteName: UNIVERSITY_NAME,
+        },
+      });
+    } catch {
+      return res.status(502).json({
+        ok: false,
+        error: 'Could not refresh session with Supabase.',
+      });
+    }
+  });
+
+  app.post('/api/blog-admin/logout', checkSameOrigin, (req: Request, res: Response) => {
+    clearAdminRefreshCookie(req, res);
+    res.json({ ok: true });
   });
 
   app.get('/api/blog-admin/me', requireBlogAdmin, (req: AuthedRequest, res: Response) => {
@@ -2725,7 +3146,7 @@ async function startServer() {
     if (removed.storage_path.startsWith('local/')) {
       const safeName = path.basename(removed.storage_path.slice('local/'.length));
       await fs.promises.unlink(path.join(LOCAL_BLOG_UPLOADS_DIR, safeName)).catch(() => undefined);
-    } else if (cfg.storageUrl && cfg.secretKey && removed.storage_path.startsWith(`${WEBSITE_ID}/`)) {
+    } else if (cfg.storageUrl && hasTrueSecretKey(cfg) && removed.storage_path.startsWith(`${WEBSITE_ID}/`)) {
       await fetch(
         `${cfg.storageUrl}/object/${BLOG_STORAGE_BUCKET}/${removed.storage_path}`,
         {
@@ -2741,14 +3162,15 @@ async function startServer() {
   });
 
   // Categories CRUD
-  app.get('/api/admin/categories', requireBlogAdmin, async (_req: AuthedRequest, res: Response) => {
+  app.get('/api/admin/categories', requireBlogAdmin, async (req: AuthedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    const cfg = getSupabaseConfig();
     const store = await readCmsStore();
     const postsRes = await fetch(
-      `${getSupabaseConfig().restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
+      `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
         WEBSITE_ID
       )}&select=id`,
-      { headers: buildSupabaseHeaders(getSupabaseConfig().secretKey) }
+      { headers: buildAdminRestHeaders(cfg, req.blogAdmin!) }
     ).catch(() => null);
     const postRows = postsRes && postsRes.ok ? ((await postsRes.json()) as Array<{ id: string }>) : [];
     const activePostIds = new Set(postRows.map((p) => p.id));
@@ -2829,7 +3251,7 @@ async function startServer() {
     const cfg = getSupabaseConfig();
     const r = await fetch(
       `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&select=id`,
-      { headers: buildSupabaseHeaders(cfg.secretKey) }
+      { headers: buildAdminRestHeaders(cfg, req.blogAdmin!) }
     );
     const postRows = r.ok ? ((await r.json()) as Array<{ id: string }>) : [];
     const activePostIds = new Set(postRows.map((p) => p.id));
@@ -2853,13 +3275,13 @@ async function startServer() {
   });
 
   // Authors CRUD
-  app.get('/api/admin/authors', requireBlogAdmin, async (_req: AuthedRequest, res: Response) => {
+  app.get('/api/admin/authors', requireBlogAdmin, async (req: AuthedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const store = await readCmsStore();
     const cfg = getSupabaseConfig();
     const r = await fetch(
       `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&select=id`,
-      { headers: buildSupabaseHeaders(cfg.secretKey) }
+      { headers: buildAdminRestHeaders(cfg, req.blogAdmin!) }
     ).catch(() => null);
     const postRows = r && r.ok ? ((await r.json()) as Array<{ id: string }>) : [];
     const activePostIds = new Set(postRows.map((p) => p.id));
@@ -2933,7 +3355,7 @@ async function startServer() {
     const cfg = getSupabaseConfig();
     const r = await fetch(
       `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&select=id`,
-      { headers: buildSupabaseHeaders(cfg.secretKey) }
+      { headers: buildAdminRestHeaders(cfg, req.blogAdmin!) }
     );
     const postRows = r.ok ? ((await r.json()) as Array<{ id: string }>) : [];
     const activePostIds = new Set(postRows.map((p) => p.id));
@@ -2958,8 +3380,11 @@ async function startServer() {
 
   // CMS Settings & SQL Migration Reader
   app.get('/api/admin/settings', requireBlogAdmin, async (_req: AuthedRequest, res: Response) => {
-    const store = await readCmsStore();
-    res.json({ ok: true, settings: store.settings });
+    const [store, diagnostics] = await Promise.all([
+      readCmsStore(),
+      getAdminDatabaseDiagnostics(1),
+    ]);
+    res.json({ ok: true, settings: store.settings, diagnostics });
   });
 
   app.put('/api/admin/settings', checkSameOrigin, requireBlogAdmin, async (req: AuthedRequest, res: Response) => {
@@ -3019,12 +3444,18 @@ async function startServer() {
 
       const rawLeads = leadsRes.ok ? ((await leadsRes.json()) as RawSupabaseLeadRow[]) : [];
       const parsedLeads = Array.isArray(rawLeads) ? rawLeads.map(parseLeadAttribution) : [];
+      const publishedCount = enrichedBlogs.filter((b) => b.status === 'published').length;
+      if (blogsRes.ok) {
+        syncPublishedPostsMirror(enrichedBlogs, { replaceAll: true });
+      }
+      const diagnostics = await getAdminDatabaseDiagnostics(publishedCount);
 
       res.json({
         ok: true,
+        diagnostics,
         stats: {
           totalBlogs: enrichedBlogs.length,
-          publishedBlogs: enrichedBlogs.filter((b) => b.status === 'published').length,
+          publishedBlogs: publishedCount,
           draftBlogs: enrichedBlogs.filter((b) => b.status === 'draft').length,
           pendingBlogs: enrichedBlogs.filter((b) => b.status === 'pending').length,
           scheduledBlogs: enrichedBlogs.filter((b) => b.status === 'scheduled').length,
@@ -3101,6 +3532,7 @@ async function startServer() {
       const enriched = Array.isArray(rows)
         ? rows.filter((r) => r.website_id === WEBSITE_ID).map((r) => enrichPostRow(r, store))
         : [];
+      syncPublishedPostsMirror(enriched, { replaceAll: true });
       return res.json({
         ok: true,
         websiteId: WEBSITE_ID,
@@ -3204,7 +3636,9 @@ async function startServer() {
         store.postExtras[created.id] = payload.extras;
       }
 
-      return res.status(201).json({ ok: true, post: enrichPostRow(created, store) });
+      const enrichedPost = enrichPostRow(created, store);
+      syncPublishedPostsMirror([enrichedPost]);
+      return res.status(201).json({ ok: true, post: enrichedPost });
     } catch {
       return res.status(502).json({ ok: false, error: 'Database request failed.' });
     }
@@ -3343,6 +3777,13 @@ async function startServer() {
       const nowIso = new Date().toISOString();
       const publishedAt =
         payload.dbStatus === 'published' ? existing.published_at || nowIso : null;
+      const nextCanonical =
+        existing.slug !== finalSlug &&
+        (!payload.canonical_url || payload.canonical_url.includes(`/blogs/${existing.slug}`))
+          ? origin
+            ? `${origin}/blogs/${finalSlug}/`
+            : `/blogs/${finalSlug}/`
+          : payload.canonical_url;
 
       const sbRes = await fetch(
         `${cfg.restUrl}/blog_posts?id=eq.${encodeURIComponent(id)}&website_id=eq.${encodeURIComponent(
@@ -3363,7 +3804,7 @@ async function startServer() {
             meta_title: payload.meta_title,
             meta_description: payload.meta_description,
             focus_keyword: payload.focus_keyword,
-            canonical_url: payload.canonical_url,
+            canonical_url: nextCanonical,
             status: payload.dbStatus,
             published_at: publishedAt,
             updated_at: nowIso,
@@ -3406,7 +3847,9 @@ async function startServer() {
         store.postExtras[id] = payload.extras;
       }
 
-      return res.json({ ok: true, post: enrichPostRow(updated, store) });
+      const enrichedUpdated = enrichPostRow(updated, store);
+      syncPublishedPostsMirror([enrichedUpdated]);
+      return res.json({ ok: true, post: enrichedUpdated });
     } catch {
       return res.status(502).json({ ok: false, error: 'Database update failed.' });
     }
@@ -3455,6 +3898,7 @@ async function startServer() {
       await mutateCmsStore((s) => {
         delete s.postExtras[id];
       });
+      syncPublishedPostsMirror([], { removeIds: [id] });
 
       return res.json({ ok: true, deletedId: deleted[0].id });
     } catch {
@@ -3567,7 +4011,7 @@ async function startServer() {
 
     const r = await fetch(`${cfg.restUrl}/${tableName}?id=eq.${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      headers: buildSupabaseHeaders(cfg.secretKey),
+      headers: buildAdminRestHeaders(cfg, req.blogAdmin!),
       body: JSON.stringify({ crm_status: nextStatus }),
     });
     if (!r.ok) return res.status(502).json({ ok: false, error: 'Could not update lead status.' });
@@ -3580,7 +4024,7 @@ async function startServer() {
     const tableName = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(rawTableName) ? rawTableName : 'leads';
 
     const sbRes = await fetch(`${cfg.restUrl}/${tableName}?order=created_at.desc&select=*`, {
-      headers: buildSupabaseHeaders(cfg.secretKey),
+      headers: buildAdminRestHeaders(cfg, req.blogAdmin!),
     });
     if (!sbRes.ok) return res.status(502).json({ ok: false, error: 'Export query failed.' });
 
@@ -3706,7 +4150,9 @@ async function startServer() {
     ].filter(Boolean);
 
     const cfg = getSupabaseConfig();
-    const supabaseKey = cfg.secretKey;
+    const supabaseKey = hasTrueSecretKey(cfg)
+      ? cfg.secretKey
+      : cfg.publishableKey || cfg.secretKey;
     const rawTableName = process.env.SUPABASE_TABLE_NAME?.trim() || 'leads';
     const tableName = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(rawTableName) ? rawTableName : 'leads';
 

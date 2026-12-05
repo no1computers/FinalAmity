@@ -13,6 +13,7 @@ import {
   FileText,
 } from 'lucide-react';
 import { BlogCategory, BlogPostRecord, BlogStatus, formatBlogDisplayDate } from '../../data/blogData';
+import { safeParseJsonResponse } from '../../utils/imageUpload';
 import { useAdminAuth } from './AdminAuthContext';
 
 interface AdminBlogsPageProps {
@@ -41,10 +42,16 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
         authFetch('/api/admin/blogs'),
         authFetch('/api/admin/categories'),
       ]);
-      const blogsJson = (await blogsRes.json()) as { ok?: boolean; posts?: BlogPostRecord[] };
-      const catJson = (await catRes.json()) as { ok?: boolean; categories?: BlogCategory[] };
-      if (blogsJson.ok && Array.isArray(blogsJson.posts)) setPosts(blogsJson.posts);
-      if (catJson.ok && Array.isArray(catJson.categories)) setCategories(catJson.categories);
+      const blogsJson = await safeParseJsonResponse<{ ok?: boolean; posts?: BlogPostRecord[]; error?: string }>(blogsRes);
+      const catJson = await safeParseJsonResponse<{ ok?: boolean; categories?: BlogCategory[] }>(catRes);
+      if (blogsJson?.ok && Array.isArray(blogsJson.posts)) {
+        setPosts(blogsJson.posts);
+      } else if (!blogsRes.ok) {
+        setFeedback({ type: 'err', msg: blogsJson?.error || 'Could not load blog posts.' });
+      }
+      if (catJson?.ok && Array.isArray(catJson.categories)) setCategories(catJson.categories);
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while loading blog list.' });
     } finally {
       setLoading(false);
     }

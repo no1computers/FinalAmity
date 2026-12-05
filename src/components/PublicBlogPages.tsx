@@ -59,12 +59,15 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
   const [categories, setCategories] = useState<BlogCategory[]>([]);
   const [settings, setSettings] = useState<CmsSettings>(DEFAULT_SETTINGS);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [fallbackArticle, setFallbackArticle] = useState<BlogPostRecord | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [copiedLink, setCopiedLink] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [failedImageIds, setFailedImageIds] = useState<Record<string, boolean>>({});
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   const normalizedPath = pathname.replace(/\/+$/, '') || '/blogs';
   const categoryMatch = normalizedPath.match(/^\/blogs\/category\/([a-z0-9-]+)$/i);
@@ -78,24 +81,58 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
     let active = true;
     const load = async () => {
       setLoading(true);
+      setLoadError(false);
+      setFallbackArticle(null);
       try {
         const [blogsRes, cfgRes] = await Promise.all([
           fetch('/api/blogs', { cache: 'no-store' }),
           fetch('/api/cms/public-config', { cache: 'no-store' }),
         ]);
 
+        let loadedPosts: BlogPostRecord[] = [];
         if (blogsRes.ok && active) {
           const data = (await blogsRes.json()) as { ok?: boolean; posts?: BlogPostRecord[] };
           if (data.ok && Array.isArray(data.posts)) {
-            setPosts(
-              data.posts.filter(
-                (p) =>
-                  (!p.website_id || p.website_id === UNIVERSITY_BRAND.websiteId) &&
-                  p.status === 'published'
-              )
+            loadedPosts = data.posts.filter(
+              (p) =>
+                (!p.website_id || p.website_id === UNIVERSITY_BRAND.websiteId) &&
+                p.status === 'published'
             );
+            setPosts(loadedPosts);
+          }
+        } else if (!blogsRes.ok && active) {
+          setLoadError(true);
+        }
+
+        if (active && activeArticleSlug) {
+          const foundInList = loadedPosts.find(
+            (p) => (p.slug || '').toLowerCase() === activeArticleSlug
+          );
+          if (!foundInList) {
+            try {
+              const singleRes = await fetch(`/api/blogs/${encodeURIComponent(activeArticleSlug)}`, {
+                cache: 'no-store',
+              });
+              const singleData = (await singleRes.json()) as {
+                ok?: boolean;
+                post?: BlogPostRecord;
+                redirectTo?: string;
+              };
+              if (!active) return;
+              if (singleData.redirectTo) {
+                onNavigate(singleData.redirectTo);
+                return;
+              }
+              if (singleRes.ok && singleData.ok && singleData.post) {
+                setFallbackArticle(singleData.post);
+                setLoadError(false);
+              }
+            } catch {
+              // Keep standard not-found / error handling
+            }
           }
         }
+
         if (cfgRes.ok && active) {
           const cfg = (await cfgRes.json()) as {
             ok?: boolean;
@@ -107,6 +144,8 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
             if (cfg.settings) setSettings(cfg.settings);
           }
         }
+      } catch {
+        if (active) setLoadError(true);
       } finally {
         if (active) setLoading(false);
       }
@@ -115,29 +154,17 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
     return () => {
       active = false;
     };
-  }, [pathname]);
+  }, [pathname, activeArticleSlug, onNavigate, reloadNonce]);
 
-  // Handle legacy or renamed published slug redirects cleanly via API lookup
-  const activeArticle = useMemo(
-    () =>
-      activeArticleSlug
-        ? posts.find((p) => (p.slug || '').toLowerCase() === activeArticleSlug) || null
-        : null,
-    [posts, activeArticleSlug]
-  );
-
-  useEffect(() => {
-    if (!loading && activeArticleSlug && !activeArticle) {
-      fetch(`/api/blogs/${encodeURIComponent(activeArticleSlug)}`, { cache: 'no-store' })
-        .then((r) => r.json())
-        .then((data: { redirectTo?: string }) => {
-          if (data.redirectTo) {
-            onNavigate(data.redirectTo);
-          }
-        })
-        .catch(() => undefined);
+  const activeArticle = useMemo(() => {
+    if (!activeArticleSlug) return null;
+    const fromList = posts.find((p) => (p.slug || '').toLowerCase() === activeArticleSlug);
+    if (fromList) return fromList;
+    if (fallbackArticle && (fallbackArticle.slug || '').toLowerCase() === activeArticleSlug) {
+      return fallbackArticle;
     }
-  }, [loading, activeArticleSlug, activeArticle, onNavigate]);
+    return null;
+  }, [posts, fallbackArticle, activeArticleSlug]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -788,18 +815,33 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
             </article>
           ) : (
             <div className="site-container py-20 text-center space-y-4">
-              <h1 className="text-2xl font-bold text-[#13294b]">Article Not Found</h1>
+              <h1 className="text-2xl font-bold text-[#13294b]">
+                {loadError ? 'Could Not Load Article' : 'Article Not Found'}
+              </h1>
               <p className="text-sm text-slate-600">
-                This article may be in draft mode or has moved to a different URL.
+                {loadError
+                  ? 'A temporary connection error prevented loading this article. Please try again.'
+                  : 'This article may be in draft mode or has moved to a different URL.'}
               </p>
-              <button
-                type="button"
-                onClick={() => onNavigate('/blogs/')}
-                className="btn-primary px-5 py-2.5 rounded-lg inline-flex items-center gap-2"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                <span>Browse All Blogs</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                {loadError && (
+                  <button
+                    type="button"
+                    onClick={() => setReloadNonce((n) => n + 1)}
+                    className="px-5 py-2.5 rounded-lg border border-[#13294b] text-[#13294b] text-sm font-semibold hover:bg-gray-50 cursor-pointer"
+                  >
+                    Retry Loading
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/blogs/')}
+                  className="btn-primary px-5 py-2.5 rounded-lg inline-flex items-center gap-2"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                  <span>Browse All Blogs</span>
+                </button>
+              </div>
             </div>
           )
         ) : (
@@ -886,14 +928,27 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
               {pagedPosts.length === 0 ? (
                 <div className="bg-white border border-gray-200 rounded-xl p-10 text-center space-y-3">
                   <BookOpen className="w-8 h-8 text-[#13294b]/60 mx-auto" />
-                  <h2 className="text-lg font-bold text-[#13294b]">No Articles Found</h2>
+                  <h2 className="text-lg font-bold text-[#13294b]">
+                    {loadError ? 'Unable to Load Articles' : 'No Articles Found'}
+                  </h2>
                   <p className="text-sm text-slate-600">
-                    {searchQuery
+                    {loadError
+                      ? 'Could not fetch published articles right now. Please retry.'
+                      : searchQuery
                       ? 'No published articles match your search query.'
                       : `No published articles are available in ${
                           activeCategoryObj?.name || UNIVERSITY_BRAND.universityName
                         } yet.`}
                   </p>
+                  {loadError && (
+                    <button
+                      type="button"
+                      onClick={() => setReloadNonce((n) => n + 1)}
+                      className="btn-primary px-5 py-2 rounded-lg text-sm font-semibold cursor-pointer"
+                    >
+                      Retry Loading
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">

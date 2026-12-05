@@ -524,12 +524,18 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const restoreSavedSelection = (): Selection | null => {
     const container = editorRef.current;
     if (!container) return null;
+    const activeEl = document.activeElement;
+    const wasFocusedOutside = !activeEl || !container.contains(activeEl);
     container.focus({ preventScroll: true });
     const sel = window.getSelection();
     if (
       savedRangeRef.current &&
       container.contains(savedRangeRef.current.commonAncestorContainer) &&
-      (!sel || sel.rangeCount === 0 || !container.contains(sel.anchorNode))
+      (wasFocusedOutside ||
+        !savedRangeRef.current.collapsed ||
+        !sel ||
+        sel.rangeCount === 0 ||
+        !container.contains(sel.anchorNode))
     ) {
       sel?.removeAllRanges();
       sel?.addRange(savedRangeRef.current);
@@ -1107,6 +1113,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           <select
             aria-label="Text block format"
             value={blockType}
+            onMouseDown={captureEditorSelection}
             onChange={(e) => {
               const next = e.target.value as 'p' | 'h2' | 'h3' | 'h4';
               setBlockType(next);
@@ -1201,7 +1208,10 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                 ))}
               </div>
               <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-gray-100 text-[11px]">
-                <label className="inline-flex items-center gap-1.5 text-slate-600 font-medium cursor-pointer">
+                <label
+                  onMouseDown={captureEditorSelection}
+                  className="inline-flex items-center gap-1.5 text-slate-600 font-medium cursor-pointer"
+                >
                   <input
                     type="color"
                     value={activeTextColor === 'reset' ? '#1e293b' : activeTextColor}

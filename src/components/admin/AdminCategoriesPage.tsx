@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Edit3, Trash2, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { BlogCategory } from '../../data/blogData';
+import { safeParseJsonResponse } from '../../utils/imageUpload';
 import { slugifyTitle } from '../../utils/seoScore';
 import { useAdminAuth } from './AdminAuthContext';
 
@@ -20,8 +21,8 @@ export const AdminCategoriesPage: React.FC = () => {
     setLoading(true);
     try {
       const res = await authFetch('/api/admin/categories');
-      const data = (await res.json()) as { ok?: boolean; categories?: BlogCategory[] };
-      if (data.ok && Array.isArray(data.categories)) setCategories(data.categories);
+      const data = await safeParseJsonResponse<{ ok?: boolean; categories?: BlogCategory[] }>(res);
+      if (data?.ok && Array.isArray(data.categories)) setCategories(data.categories);
     } finally {
       setLoading(false);
     }
@@ -48,45 +49,53 @@ export const AdminCategoriesPage: React.FC = () => {
     }
 
     setSaving(true);
-    const endpoint = editingId
-      ? `/api/admin/categories/${encodeURIComponent(editingId)}`
-      : '/api/admin/categories';
-    const res = await authFetch(endpoint, {
-      method: editingId ? 'PUT' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        name: name.trim(),
-        slug: (slug.trim() || slugifyTitle(name)).toLowerCase(),
-        description: description.trim(),
-      }),
-    });
-    const data = (await res.json()) as { ok?: boolean; error?: string };
-    setSaving(false);
-
-    if (!res.ok || !data.ok) {
-      setFeedback({ type: 'err', msg: data.error || 'Could not save category.' });
-      return;
+    try {
+      const endpoint = editingId
+        ? `/api/admin/categories/${encodeURIComponent(editingId)}`
+        : '/api/admin/categories';
+      const res = await authFetch(endpoint, {
+        method: editingId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: name.trim(),
+          slug: (slug.trim() || slugifyTitle(name)).toLowerCase(),
+          description: description.trim(),
+        }),
+      });
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data?.ok) {
+        setFeedback({ type: 'err', msg: data?.error || 'Could not save category.' });
+        return;
+      }
+      setFeedback({
+        type: 'ok',
+        msg: editingId ? 'Category updated.' : 'Category created.',
+      });
+      resetForm();
+      loadCategories();
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while saving category.' });
+    } finally {
+      setSaving(false);
     }
-    setFeedback({
-      type: 'ok',
-      msg: editingId ? 'Category updated.' : 'Category created.',
-    });
-    resetForm();
-    loadCategories();
   };
 
   const handleDelete = async (cat: BlogCategory) => {
     setFeedback(null);
-    const res = await authFetch(`/api/admin/categories/${encodeURIComponent(cat.id)}`, {
-      method: 'DELETE',
-    });
-    const data = (await res.json()) as { ok?: boolean; error?: string };
-    if (!res.ok || !data.ok) {
-      setFeedback({ type: 'err', msg: data.error || 'Cannot delete category while in use.' });
-      return;
+    try {
+      const res = await authFetch(`/api/admin/categories/${encodeURIComponent(cat.id)}`, {
+        method: 'DELETE',
+      });
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data?.ok) {
+        setFeedback({ type: 'err', msg: data?.error || 'Cannot delete category while in use.' });
+        return;
+      }
+      setFeedback({ type: 'ok', msg: `Deleted "${cat.name}".` });
+      loadCategories();
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while deleting category.' });
     }
-    setFeedback({ type: 'ok', msg: `Deleted "${cat.name}".` });
-    loadCategories();
   };
 
   return (

@@ -20,14 +20,20 @@ export const AdminSettingsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+  const [diagnostics, setDiagnostics] = useState<{ hasSecretKey: boolean; publicBlogReadOk: boolean } | null>(null);
   const [sqlText, setSqlText] = useState('');
   const [copiedSql, setCopiedSql] = useState(false);
 
   useEffect(() => {
     Promise.all([authFetch('/api/admin/settings'), authFetch('/api/admin/sql-migration')])
       .then(async ([sRes, sqlRes]) => {
-        const sJson = (await sRes.json()) as { ok?: boolean; settings?: CmsSettings };
+        const sJson = (await sRes.json()) as {
+          ok?: boolean;
+          settings?: CmsSettings;
+          diagnostics?: { hasSecretKey: boolean; publicBlogReadOk: boolean };
+        };
         if (sJson.ok && sJson.settings) setSettings(sJson.settings);
+        if (sJson.ok && sJson.diagnostics) setDiagnostics(sJson.diagnostics);
         if (sqlRes.ok) {
           const sqlJson = (await sqlRes.json()) as { sql?: string };
           if (sqlJson.sql) setSqlText(sqlJson.sql);
@@ -60,6 +66,20 @@ export const AdminSettingsPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-4xl">
+      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk) && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex items-start gap-3 text-xs sm:text-sm text-amber-900">
+          <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="font-bold">Action Needed for Live Website Sync</p>
+            <p className="text-amber-800">
+              {!diagnostics.publicBlogReadOk
+                ? 'Public readers cannot currently read published blogs directly from Supabase due to RLS policies. Copy the SQL script below and run it once in Supabase Dashboard → SQL Editor (and make sure your server SUPABASE_API_KEY env var uses your sb_secret_ key).'
+                : 'Your server env is missing the Supabase Secret Key (sb_secret_...). Running the SQL script below enables safe public reading & lead submission even with the publishable key.'}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* University Identity & Global CTA Form */}
       <form
         onSubmit={handleSave}
