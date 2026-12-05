@@ -24,6 +24,7 @@ const UNIVERSITY_NAME =
 const BLOG_STORAGE_BUCKET = 'blog-images';
 const CMS_META_BUCKET = 'cms-meta';
 const CMS_META_OBJECT = `${WEBSITE_ID}/cms-data.json`;
+const LOCAL_BLOG_UPLOADS_DIR = path.resolve(__dirname, 'public', 'blog-images', 'uploads');
 
 interface RateBucket {
   count: number;
@@ -1530,6 +1531,10 @@ async function startServer() {
 
   app.use('/api/blog-admin/upload-image', express.json({ limit: '12mb' }));
   app.use(express.json({ limit: '2mb' }));
+  app.use(
+    '/blog-images/uploads',
+    express.static(LOCAL_BLOG_UPLOADS_DIR, { maxAge: '7d', index: false })
+  );
 
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     const errObj = err as { status?: number; type?: string } | null;
@@ -2425,11 +2430,53 @@ async function startServer() {
       const storageApiKey = useSecretKey ? cfg.secretKey : cfg.publishableKey || cfg.secretKey;
       const storageBearer = useSecretKey ? cfg.secretKey : req.blogAdmin!.accessToken;
 
-      if (!cfg.storageUrl || !storageApiKey || !storageBearer) {
-        return res.status(503).json({
-          ok: false,
-          error: 'Supabase Storage is not configured on the server.',
+      const fileName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${detected.ext}`;
+      const objectKey = `${WEBSITE_ID}/${fileName}`;
+      const mediaId = `med-${crypto.randomBytes(6).toString('hex')}`;
+
+      const saveLocalFallback = async (reason: string) => {
+        await fs.promises.mkdir(LOCAL_BLOG_UPLOADS_DIR, { recursive: true });
+        await fs.promises.writeFile(path.join(LOCAL_BLOG_UPLOADS_DIR, fileName), buffer);
+        const distUploadsDir = path.resolve(__dirname, 'dist', 'blog-images', 'uploads');
+        if (fs.existsSync(path.resolve(__dirname, 'dist'))) {
+          await fs.promises.mkdir(distUploadsDir, { recursive: true }).catch(() => undefined);
+          await fs.promises.writeFile(path.join(distUploadsDir, fileName), buffer).catch(() => undefined);
+        }
+
+        const localUrl = `/blog-images/uploads/${fileName}`;
+        const localAsset: CmsMediaMeta = {
+          id: mediaId,
+          website_id: WEBSITE_ID,
+          url: localUrl,
+          storage_path: `local/${fileName}`,
+          title: sanitizeText(req.body.title, 120) || fileName,
+          alt_text: sanitizeText(req.body.altText, 180) || '',
+          mime_type: detected.mime,
+          size_bytes: buffer.length,
+          created_at: new Date().toISOString(),
+        };
+        await mutateCmsStore((store) => {
+          store.media[localAsset.storage_path] = localAsset;
+        }).catch(() => undefined);
+
+        console.warn(`Image stored in local fallback (${reason}): ${localUrl}`);
+        return res.status(201).json({
+          ok: true,
+          url: localUrl,
+          asset: localAsset,
+          fallbackStorage: 'local',
         });
+      };
+
+      if (!cfg.storageUrl || !storageApiKey || !storageBearer) {
+        try {
+          return await saveLocalFallback('supabase_unconfigured');
+        } catch {
+          return res.status(503).json({
+            ok: false,
+            error: 'Supabase Storage is not configured on the server.',
+          });
+        }
       }
 
       try {
@@ -2452,8 +2499,6 @@ async function startServer() {
           }
         }
 
-        const fileName = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${detected.ext}`;
-        const objectKey = `${WEBSITE_ID}/${fileName}`;
         const uploadRes = await fetch(
           `${cfg.storageUrl}/object/${BLOG_STORAGE_BUCKET}/${objectKey}`,
           {
@@ -2469,19 +2514,40 @@ async function startServer() {
         );
 
         if (!uploadRes.ok) {
-          const errSnippet = (await uploadRes.text().catch(() => '')).slice(0, 180);
-          console.error(`Supabase storage upload failed (${uploadRes.status}): ${errSnippet}`);
+          const errRaw = (await uploadRes.text().catch(() => '')).slice(0, 300);
+          let parsedErr = '';
+          try {
+            const j = JSON.parse(errRaw) as { message?: string; error?: string; statusCode?: string };
+            parsedErr = j.message || j.error || '';
+          } catch {
+            parsedErr = errRaw;
+          }
+          console.error(`Supabase storage upload failed (${uploadRes.status}): ${errRaw}`);
+
+          const isRlsOrPermissionFailure =
+            !useSecretKey ||
+            uploadRes.status === 401 ||
+            uploadRes.status === 403 ||
+            /403|row-level security|Unauthorized|AccessDenied/i.test(errRaw);
+
+          if (isRlsOrPermissionFailure || uploadRes.status >= 500 || uploadRes.status === 404) {
+            try {
+              return await saveLocalFallback(`supabase_http_${uploadRes.status}`);
+            } catch {
+              // Fall through to structured error
+            }
+          }
+
           return res.status(uploadRes.status === 401 || uploadRes.status === 403 ? 403 : 502).json({
             ok: false,
             error:
-              !useSecretKey && (uploadRes.status === 401 || uploadRes.status === 403)
-                ? 'Storage upload permission denied. Configure SUPABASE_API_KEY (service secret key) on the server.'
-                : 'Failed to upload image to Supabase Storage.',
+              parsedErr
+                ? `Failed to upload image to Supabase Storage: ${parsedErr}`
+                : `Failed to upload image to Supabase Storage (HTTP ${uploadRes.status}).`,
           });
         }
 
         const publicUrl = `${cfg.storageUrl}/object/public/${BLOG_STORAGE_BUCKET}/${objectKey}`;
-        const mediaId = `med-${crypto.randomBytes(6).toString('hex')}`;
         const asset: CmsMediaMeta = {
           id: mediaId,
           website_id: WEBSITE_ID,
@@ -2503,11 +2569,16 @@ async function startServer() {
           url: publicUrl,
           asset,
         });
-      } catch {
-        return res.status(502).json({
-          ok: false,
-          error: 'Storage upload request failed.',
-        });
+      } catch (uploadErr) {
+        console.error('Supabase storage upload exception:', uploadErr);
+        try {
+          return await saveLocalFallback('supabase_network_exception');
+        } catch {
+          return res.status(502).json({
+            ok: false,
+            error: 'Storage upload request failed.',
+          });
+        }
       }
     }
   );
@@ -2521,6 +2592,39 @@ async function startServer() {
 
     for (const meta of Object.values(store.media)) {
       itemsMap.set(meta.storage_path, meta);
+    }
+
+    // Include locally stored fallback images if present
+    try {
+      if (fs.existsSync(LOCAL_BLOG_UPLOADS_DIR)) {
+        const localFiles = await fs.promises.readdir(LOCAL_BLOG_UPLOADS_DIR);
+        for (const fName of localFiles) {
+          if (!/\.(jpe?g|png|webp|gif)$/i.test(fName)) continue;
+          const storagePath = `local/${fName}`;
+          if (!itemsMap.has(storagePath)) {
+            const stat = await fs.promises.stat(path.join(LOCAL_BLOG_UPLOADS_DIR, fName)).catch(() => null);
+            itemsMap.set(storagePath, {
+              id: `local-${slugify(fName)}`,
+              website_id: WEBSITE_ID,
+              url: `/blog-images/uploads/${fName}`,
+              storage_path: storagePath,
+              title: fName,
+              alt_text: '',
+              mime_type: fName.endsWith('.png')
+                ? 'image/png'
+                : fName.endsWith('.webp')
+                ? 'image/webp'
+                : fName.endsWith('.gif')
+                ? 'image/gif'
+                : 'image/jpeg',
+              size_bytes: stat?.size || 0,
+              created_at: stat ? stat.mtime.toISOString() : new Date().toISOString(),
+            });
+          }
+        }
+      }
+    } catch {
+      // Ignore local directory scan failures
     }
 
     if (cfg.storageUrl && cfg.secretKey) {
@@ -2600,9 +2704,28 @@ async function startServer() {
       delete store.media[key];
       return item;
     });
+
+    if (!removed && mediaId.startsWith('local-')) {
+      try {
+        if (fs.existsSync(LOCAL_BLOG_UPLOADS_DIR)) {
+          const files = await fs.promises.readdir(LOCAL_BLOG_UPLOADS_DIR);
+          const matched = files.find((f) => `local-${slugify(f)}` === mediaId);
+          if (matched) {
+            await fs.promises.unlink(path.join(LOCAL_BLOG_UPLOADS_DIR, path.basename(matched))).catch(() => undefined);
+            return res.json({ ok: true });
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
     if (!removed) return res.status(404).json({ ok: false, error: 'Media asset not found.' });
 
-    if (cfg.storageUrl && cfg.secretKey && removed.storage_path.startsWith(`${WEBSITE_ID}/`)) {
+    if (removed.storage_path.startsWith('local/')) {
+      const safeName = path.basename(removed.storage_path.slice('local/'.length));
+      await fs.promises.unlink(path.join(LOCAL_BLOG_UPLOADS_DIR, safeName)).catch(() => undefined);
+    } else if (cfg.storageUrl && cfg.secretKey && removed.storage_path.startsWith(`${WEBSITE_ID}/`)) {
       await fetch(
         `${cfg.storageUrl}/object/${BLOG_STORAGE_BUCKET}/${removed.storage_path}`,
         {

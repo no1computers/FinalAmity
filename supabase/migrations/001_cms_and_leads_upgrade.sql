@@ -194,3 +194,23 @@ DROP POLICY IF EXISTS "Public read active websites" ON public.websites;
 CREATE POLICY "Public read active websites" ON public.websites FOR SELECT TO anon, authenticated
   USING (is_active = true);
 
+-- Ensure blog-images Storage bucket permits public reads and authenticated admin uploads
+DROP POLICY IF EXISTS "Public read blog-images" ON storage.objects;
+CREATE POLICY "Public read blog-images" ON storage.objects FOR SELECT TO anon, authenticated
+  USING (bucket_id = 'blog-images');
+
+DROP POLICY IF EXISTS "Admin upload blog-images" ON storage.objects;
+CREATE POLICY "Admin upload blog-images" ON storage.objects FOR INSERT TO authenticated
+  WITH CHECK (
+    bucket_id = 'blog-images'
+    AND EXISTS (SELECT 1 FROM public.blog_admins ba WHERE ba.user_id = auth.uid())
+  );
+
+DROP POLICY IF EXISTS "Admin manage blog-images" ON storage.objects;
+CREATE POLICY "Admin manage blog-images" ON storage.objects FOR DELETE TO authenticated
+  USING (
+    bucket_id = 'blog-images'
+    AND EXISTS (SELECT 1 FROM public.blog_admins ba WHERE ba.user_id = auth.uid())
+  );
+
+
