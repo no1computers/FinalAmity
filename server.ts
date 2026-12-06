@@ -26,6 +26,7 @@ const CMS_META_BUCKET = 'cms-meta';
 const CMS_META_OBJECT = `${WEBSITE_ID}/cms-data.json`;
 const LOCAL_BLOG_UPLOADS_DIR = path.resolve(__dirname, 'public', 'blog-images', 'uploads');
 const CMS_RUNTIME_CACHE_FILE = path.resolve(__dirname, '.cms-runtime-cache.json');
+const PUBLISHED_FALLBACK_FILE = path.resolve(__dirname, 'server-data', 'amity-published-fallback.json');
 
 interface RateBucket {
   count: number;
@@ -597,7 +598,28 @@ function createDefaultCmsStore(): CmsStoreData {
 interface CmsRuntimeCache {
   cmsStore?: Partial<CmsStoreData>;
   publishedPostsMirror?: Record<string, EnrichedBlogPost>;
+  mirrorInitialized?: boolean;
   updatedAt?: string;
+}
+
+interface PublishedFallbackSnapshot {
+  posts?: BlogPostRow[];
+  postExtras?: Record<string, PostExtras>;
+  categories?: CmsCategory[];
+  authors?: CmsAuthor[];
+  settings?: Partial<CmsSettings> | null;
+}
+
+function readPublishedFallbackSnapshot(): PublishedFallbackSnapshot | null {
+  try {
+    if (!fs.existsSync(PUBLISHED_FALLBACK_FILE)) return null;
+    const parsed = JSON.parse(
+      fs.readFileSync(PUBLISHED_FALLBACK_FILE, 'utf8')
+    ) as PublishedFallbackSnapshot;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
 }
 
 function normalizeCmsStore(parsed: Partial<CmsStoreData> | undefined): CmsStoreData {
@@ -676,6 +698,7 @@ function syncPublishedPostsMirror(
     return {
       ...prev,
       publishedPostsMirror: mirror,
+      mirrorInitialized: true,
     };
   });
 }
@@ -715,8 +738,26 @@ async function readCmsStore(): Promise<CmsStoreData> {
   if (!cfg.storageUrl || !hasTrueSecretKey(cfg)) {
     if (cached) return normalizeCmsStore(cached);
     const defaults = createDefaultCmsStore();
-    writeRuntimeCache((prev) => ({ ...prev, cmsStore: defaults }));
-    return defaults;
+    const snapshot = readPublishedFallbackSnapshot();
+    const seeded = snapshot
+      ? normalizeCmsStore({
+          ...defaults,
+          categories:
+            Array.isArray(snapshot.categories) && snapshot.categories.length > 0
+              ? snapshot.categories
+              : defaults.categories,
+          authors:
+            Array.isArray(snapshot.authors) && snapshot.authors.length > 0
+              ? snapshot.authors
+              : defaults.authors,
+          postExtras: snapshot.postExtras || {},
+          settings: snapshot.settings
+            ? { ...defaults.settings, ...snapshot.settings, website_id: WEBSITE_ID }
+            : defaults.settings,
+        })
+      : defaults;
+    writeRuntimeCache((prev) => ({ ...prev, cmsStore: seeded }));
+    return seeded;
   }
 
   try {
@@ -1201,14 +1242,55 @@ function getMirroredPublishedPosts(store: CmsStoreData): EnrichedBlogPost[] {
     });
 }
 
+function getSnapshotPublishedPosts(store: CmsStoreData): EnrichedBlogPost[] {
+  const snapshot = readPublishedFallbackSnapshot();
+  if (!snapshot || !Array.isArray(snapshot.posts) || snapshot.posts.length === 0) {
+    return [];
+  }
+  const mergedStore: CmsStoreData = {
+    ...store,
+    postExtras: { ...(snapshot.postExtras || {}), ...store.postExtras },
+    categories:
+      store.categories.length > 0
+        ? store.categories
+        : Array.isArray(snapshot.categories)
+        ? snapshot.categories
+        : store.categories,
+    authors:
+      store.authors.length > 0
+        ? store.authors
+        : Array.isArray(snapshot.authors)
+        ? snapshot.authors
+        : store.authors,
+  };
+  return snapshot.posts
+    .filter((r) => r && r.website_id === WEBSITE_ID && r.status === 'published')
+    .map((r) => enrichPostRow(r, mergedStore))
+    .filter((p) => p.status === 'published')
+    .sort((a, b) => {
+      const ta = Date.parse(a.published_at || a.created_at || '') || 0;
+      const tb = Date.parse(b.published_at || b.created_at || '') || 0;
+      return tb - ta;
+    });
+}
+
 async function fetchPublishedAmityPosts(): Promise<EnrichedBlogPost[]> {
   await promoteDueScheduledPosts();
   const cfg = getSupabaseConfig();
   const readKey = cfg.secretKey || cfg.publishableKey;
   const store = await readCmsStore();
+  const coldFallback = () => {
+    const cache = readRuntimeCache();
+    if (cache.mirrorInitialized) {
+      return getMirroredPublishedPosts(store);
+    }
+    const mirrored = getMirroredPublishedPosts(store);
+    if (mirrored.length > 0) return mirrored;
+    return getSnapshotPublishedPosts(store);
+  };
 
   if (!cfg.restUrl || !readKey) {
-    return getMirroredPublishedPosts(store);
+    return coldFallback();
   }
 
   const endpoint = `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
@@ -1218,11 +1300,11 @@ async function fetchPublishedAmityPosts(): Promise<EnrichedBlogPost[]> {
   try {
     const res = await fetch(endpoint, { headers: buildSupabaseHeaders(readKey) });
     if (!res.ok) {
-      return getMirroredPublishedPosts(store);
+      return coldFallback();
     }
     const rows = (await res.json()) as BlogPostRow[];
     if (!Array.isArray(rows)) {
-      return getMirroredPublishedPosts(store);
+      return coldFallback();
     }
     const enriched = rows
       .filter((r) => r.website_id === WEBSITE_ID && r.status === 'published')
@@ -1240,9 +1322,9 @@ async function fetchPublishedAmityPosts(): Promise<EnrichedBlogPost[]> {
     }
 
     // Production without a service/secret key: Supabase RLS may silently return [] on anon read
-    return getMirroredPublishedPosts(store);
+    return coldFallback();
   } catch {
-    return getMirroredPublishedPosts(store);
+    return coldFallback();
   }
 }
 
@@ -3533,10 +3615,13 @@ async function startServer() {
         ? rows.filter((r) => r.website_id === WEBSITE_ID).map((r) => enrichPostRow(r, store))
         : [];
       syncPublishedPostsMirror(enriched, { replaceAll: true });
+      const publishedCount = enriched.filter((b) => b.status === 'published').length;
+      const diagnostics = await getAdminDatabaseDiagnostics(publishedCount);
       return res.json({
         ok: true,
         websiteId: WEBSITE_ID,
         posts: enriched,
+        diagnostics,
       });
     } catch {
       return res.status(502).json({ ok: false, error: 'Could not query Supabase.' });

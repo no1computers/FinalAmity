@@ -112,7 +112,7 @@ export async function uploadCmsImageFile(
   authFetch: (url: string, options?: RequestInit) => Promise<Response>,
   file: File,
   meta?: { title?: string; altText?: string }
-): Promise<{ ok: boolean; url?: string; asset?: MediaAsset; error?: string }> {
+): Promise<{ ok: boolean; url?: string; asset?: MediaAsset; fallbackStorage?: string; error?: string }> {
   try {
     const dataBase64 = await prepareImageDataUrl(file);
     const defaultTitle = (file.name || 'Blog Image').replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
@@ -131,6 +131,7 @@ export async function uploadCmsImageFile(
       ok?: boolean;
       url?: string;
       asset?: MediaAsset;
+      fallbackStorage?: string;
       error?: string;
     }>(res);
 
@@ -147,7 +148,7 @@ export async function uploadCmsImageFile(
       };
     }
 
-    return { ok: true, url: data.url, asset: data.asset };
+    return { ok: true, url: data.url, asset: data.asset, fallbackStorage: data.fallbackStorage };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Could not upload image. Please try again.';
     return { ok: false, error: msg };

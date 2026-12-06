@@ -129,9 +129,14 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
 
   // Upload & Media Picker
   const [uploadingImage, setUploadingImage] = useState(false);
-  const [imageFeedback, setImageFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(
-    null
-  );
+  const [imageFeedback, setImageFeedback] = useState<{
+    type: 'ok' | 'warn' | 'err';
+    msg: string;
+  } | null>(null);
+  const [diagnostics, setDiagnostics] = useState<{
+    hasSecretKey: boolean;
+    publicBlogReadOk: boolean;
+  } | null>(null);
   const [featuredPreviewError, setFeaturedPreviewError] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [mediaModalOpen, setMediaModalOpen] = useState(false);
@@ -158,12 +163,20 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
     ])
       .then(async ([bRes, cRes, aRes]) => {
         if (!active) return;
-        const bJson = await safeParseJsonResponse<{ ok?: boolean; posts?: BlogPostRecord[]; error?: string }>(bRes);
+        const bJson = await safeParseJsonResponse<{
+          ok?: boolean;
+          posts?: BlogPostRecord[];
+          diagnostics?: { hasSecretKey: boolean; publicBlogReadOk: boolean };
+          error?: string;
+        }>(bRes);
         const cJson = await safeParseJsonResponse<{ ok?: boolean; categories?: BlogCategory[] }>(cRes);
         const aJson = await safeParseJsonResponse<{ ok?: boolean; authors?: BlogAuthor[] }>(aRes);
 
         if (!bRes.ok || !bJson?.ok) {
           setFeedback({ type: 'err', msg: bJson?.error || 'Could not load blog details from server.' });
+        }
+        if (bJson?.diagnostics) {
+          setDiagnostics(bJson.diagnostics);
         }
 
         const allPosts = bJson?.posts || [];
@@ -289,7 +302,14 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
       if (!featuredImageTitle && result.asset?.title) {
         setFeaturedImageTitle(result.asset.title);
       }
-      setImageFeedback({ type: 'ok', msg: 'Featured image uploaded & ready.' });
+      setImageFeedback(
+        result.fallbackStorage === 'local'
+          ? {
+              type: 'warn',
+              msg: 'Image saved in temporary server storage because this host is missing SUPABASE_API_KEY (sb_secret_...) or Storage RLS policies. Run the SQL Migration in Settings or set the secret key so uploads survive restarts.',
+            }
+          : { type: 'ok', msg: 'Featured image uploaded & ready.' }
+      );
     } finally {
       setUploadingImage(false);
       if (featuredFileRef.current) featuredFileRef.current.value = '';
@@ -569,6 +589,27 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
         </div>
       </div>
 
+      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk) && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>
+              <strong>Live Hosting Sync Notice:</strong> This host does not have{' '}
+              <code>SUPABASE_API_KEY</code> (<code>sb_secret_...</code>) or Supabase public read RLS
+              active. Run the SQL Migration in Settings so newly published posts and images persist
+              permanently across server restarts.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/admin/settings')}
+            className="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-900 text-white font-semibold cursor-pointer shrink-0"
+          >
+            Open Settings &amp; SQL
+          </button>
+        </div>
+      )}
+
       {feedback && (
         <div
           className={`px-4 py-3 rounded-xl border text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2 ${
@@ -825,6 +866,8 @@ export const AdminBlogEditorPage: React.FC<AdminBlogEditorPageProps> = ({
                     className={`px-3.5 py-2.5 rounded-xl border text-xs flex items-center justify-between gap-2 ${
                       imageFeedback.type === 'ok'
                         ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : imageFeedback.type === 'warn'
+                        ? 'bg-amber-50 border-amber-300 text-amber-900'
                         : 'bg-red-50 border-red-200 text-red-700'
                     }`}
                   >

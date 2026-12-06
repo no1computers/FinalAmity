@@ -33,6 +33,10 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
   const [page, setPage] = useState(1);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
+  const [diagnostics, setDiagnostics] = useState<{
+    hasSecretKey: boolean;
+    publicBlogReadOk: boolean;
+  } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
   const loadData = async () => {
@@ -42,10 +46,16 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
         authFetch('/api/admin/blogs'),
         authFetch('/api/admin/categories'),
       ]);
-      const blogsJson = await safeParseJsonResponse<{ ok?: boolean; posts?: BlogPostRecord[]; error?: string }>(blogsRes);
+      const blogsJson = await safeParseJsonResponse<{
+        ok?: boolean;
+        posts?: BlogPostRecord[];
+        diagnostics?: { hasSecretKey: boolean; publicBlogReadOk: boolean };
+        error?: string;
+      }>(blogsRes);
       const catJson = await safeParseJsonResponse<{ ok?: boolean; categories?: BlogCategory[] }>(catRes);
       if (blogsJson?.ok && Array.isArray(blogsJson.posts)) {
         setPosts(blogsJson.posts);
+        if (blogsJson.diagnostics) setDiagnostics(blogsJson.diagnostics);
       } else if (!blogsRes.ok) {
         setFeedback({ type: 'err', msg: blogsJson?.error || 'Could not load blog posts.' });
       }
@@ -218,6 +228,27 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
           <span>Create New Blog</span>
         </button>
       </div>
+
+      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk) && (
+        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <span>
+              <strong>Live Sync Notice:</strong> This host is not using the Supabase{' '}
+              <code>sb_secret_...</code> key or public read RLS yet. New blogs/images may disappear
+              on server restarts unless you run the SQL Migration in Settings or update{' '}
+              <code>SUPABASE_API_KEY</code>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('/admin/settings')}
+            className="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-900 text-white font-semibold cursor-pointer shrink-0"
+          >
+            Fix in Settings
+          </button>
+        </div>
+      )}
 
       {feedback && (
         <div
