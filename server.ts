@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import compression from 'compression';
 import dotenv from 'dotenv';
 import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
@@ -248,6 +249,41 @@ const ephemeralApprovalSecret = crypto.randomBytes(32);
 let cmsWriteQueue: Promise<void> = Promise.resolve();
 let cachedLeadsColumns: { cols: Set<string>; fetchedAt: number } | null = null;
 let cachedPostColumns: { cols: Set<string>; fetchedAt: number } | null = null;
+let cmsStoreMemCache: { data: CmsStoreData; expiresAt: number } | null = null;
+let publishedPostsMemCache: { data: EnrichedBlogPost[]; expiresAt: number } | null = null;
+let lastScheduledCheckAt = 0;
+let prodIndexHtmlCache: string | null = null;
+let lastHealthDbProbe: {
+  checkedAt: number;
+  dbConnected: boolean;
+  dbLatencyMs: number | null;
+} | null = null;
+
+function invalidatePublicReadCaches(opts?: { cmsStore?: boolean; posts?: boolean }): void {
+  if (!opts || opts.cmsStore) {
+    cmsStoreMemCache = null;
+  }
+  if (!opts || opts.posts) {
+    publishedPostsMemCache = null;
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 8000
+): Promise<globalThis.Response> {
+  if (init.signal) {
+    return fetch(url, init);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function getPendingApprovalAesKey(): Buffer {
   const secretSource =
@@ -344,13 +380,20 @@ function buildAdminRestHeaders(
 
 function createRateLimiter(maxRequests: number, windowMs: number) {
   const buckets = new Map<string, RateBucket>();
+  const MAX_RATE_BUCKETS = 10_000;
 
   return (req: Request, res: Response, next: NextFunction) => {
     const now = Date.now();
-    if (buckets.size > 5000) {
+    if (buckets.size >= MAX_RATE_BUCKETS) {
       for (const [key, bucket] of buckets.entries()) {
         if (bucket.resetAt <= now) {
           buckets.delete(key);
+        }
+      }
+      if (buckets.size >= MAX_RATE_BUCKETS) {
+        const oldestKey = buckets.keys().next().value;
+        if (oldestKey !== undefined) {
+          buckets.delete(oldestKey);
         }
       }
     }
@@ -386,14 +429,58 @@ function sanitizeText(value: unknown, maxLen: number): string {
     .slice(0, maxLen);
 }
 
+function isSafeRichUrlAttr(rawVal: string): boolean {
+  const decoded = rawVal
+    .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);?/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code < 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&colon;/gi, ':')
+    .replace(/&tab;|&newline;/gi, '')
+    .replace(/[\u0000-\u0020]+/g, '')
+    .trim();
+
+  if (!decoded) return false;
+  if (/^(#|\/(?!\/)|https?:\/\/|mailto:|tel:)/i.test(decoded)) {
+    return true;
+  }
+  return false;
+}
+
 function sanitizeRichBlogHtml(value: unknown, maxLen = 80000): string {
   if (typeof value !== 'string') return '';
-  let clean = value
+  const clean = value
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
-    .replace(/<\s*(script|style|iframe|object|embed|svg|form|input|button|textarea)[^>]*>[\s\S]*?<\/\s*\1\s*>/gi, '')
-    .replace(/<\s*(script|style|iframe|object|embed|svg|form|input|button|textarea)[^>]*\/?>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(href|src)\s*=\s*(['"])\s*(?:javascript|data|vbscript):[\s\S]*?\2/gi, '$1=$2#$2');
+    .replace(
+      /<\s*(script|style|iframe|object|embed|svg|math|form|input|button|textarea|meta|link|base)\b[^>]*>[\s\S]*?<\/\s*\1\s*>/gi,
+      ''
+    )
+    .replace(
+      /<\s*(script|style|iframe|object|embed|svg|math|form|input|button|textarea|meta|link|base)\b[^>]*\/?>/gi,
+      ''
+    )
+    .replace(/(?<=[\s/])(?:on[a-z0-9_-]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /\b(href|src|xlink:href)\s*=\s*(?:(["'])([\s\S]*?)\2|([^\s>]+))/gi,
+      (_m, attr: string, quote: string, quotedVal: string, unquotedVal: string) => {
+        const val = quotedVal ?? unquotedVal ?? '';
+        if (!isSafeRichUrlAttr(val)) {
+          return `${attr}="#"`;
+        }
+        const q = quote || '"';
+        return `${attr}=${q}${val}${q}`;
+      }
+    )
+    .replace(/style\s*=\s*(['"])([\s\S]*?)\1/gi, (_m, q: string, cssBody: string) => {
+      if (/(?:expression|url\s*\(|-moz-binding|@import|behavior\s*:)/i.test(cssBody)) {
+        return '';
+      }
+      return `style=${q}${cssBody}${q}`;
+    });
 
   return clean.trim().slice(0, maxLen);
 }
@@ -701,19 +788,20 @@ function syncPublishedPostsMirror(
       mirrorInitialized: true,
     };
   });
+  invalidatePublicReadCaches({ posts: true });
 }
 
 async function ensureCmsMetaBucket(): Promise<void> {
   const cfg = getSupabaseConfig();
   if (!cfg.storageUrl || !hasTrueSecretKey(cfg)) return;
-  const check = await fetch(`${cfg.storageUrl}/bucket/${CMS_META_BUCKET}`, {
+  const check = await fetchWithTimeout(`${cfg.storageUrl}/bucket/${CMS_META_BUCKET}`, {
     headers: {
       apikey: cfg.secretKey,
       Authorization: `Bearer ${cfg.secretKey}`,
     },
   });
   if (!check.ok) {
-    await fetch(`${cfg.storageUrl}/bucket`, {
+    await fetchWithTimeout(`${cfg.storageUrl}/bucket`, {
       method: 'POST',
       headers: {
         apikey: cfg.secretKey,
@@ -732,11 +820,19 @@ async function ensureCmsMetaBucket(): Promise<void> {
 }
 
 async function readCmsStore(): Promise<CmsStoreData> {
+  if (cmsStoreMemCache && cmsStoreMemCache.expiresAt > Date.now()) {
+    return cmsStoreMemCache.data;
+  }
+
   const cfg = getSupabaseConfig();
   const cached = readRuntimeCache().cmsStore;
 
   if (!cfg.storageUrl || !hasTrueSecretKey(cfg)) {
-    if (cached) return normalizeCmsStore(cached);
+    if (cached) {
+      const normalized = normalizeCmsStore(cached);
+      cmsStoreMemCache = { data: normalized, expiresAt: Date.now() + 30_000 };
+      return normalized;
+    }
     const defaults = createDefaultCmsStore();
     const snapshot = readPublishedFallbackSnapshot();
     const seeded = snapshot
@@ -757,19 +853,25 @@ async function readCmsStore(): Promise<CmsStoreData> {
         })
       : defaults;
     writeRuntimeCache((prev) => ({ ...prev, cmsStore: seeded }));
+    cmsStoreMemCache = { data: seeded, expiresAt: Date.now() + 30_000 };
     return seeded;
   }
 
   try {
-    const res = await fetch(`${cfg.storageUrl}/object/authenticated/${CMS_META_BUCKET}/${CMS_META_OBJECT}`, {
-      headers: {
-        apikey: cfg.secretKey,
-        Authorization: `Bearer ${cfg.secretKey}`,
-      },
-    });
+    const res = await fetchWithTimeout(
+      `${cfg.storageUrl}/object/authenticated/${CMS_META_BUCKET}/${CMS_META_OBJECT}`,
+      {
+        headers: {
+          apikey: cfg.secretKey,
+          Authorization: `Bearer ${cfg.secretKey}`,
+        },
+      }
+    );
     if (!res.ok) {
       if (cached && res.status !== 404) {
-        return normalizeCmsStore(cached);
+        const normalized = normalizeCmsStore(cached);
+        cmsStoreMemCache = { data: normalized, expiresAt: Date.now() + 15_000 };
+        return normalized;
       }
       const defaults = cached ? normalizeCmsStore(cached) : createDefaultCmsStore();
       await writeCmsStoreDirect(defaults);
@@ -778,18 +880,23 @@ async function readCmsStore(): Promise<CmsStoreData> {
     const parsed = (await res.json()) as Partial<CmsStoreData>;
     const normalized = normalizeCmsStore(parsed);
     writeRuntimeCache((prev) => ({ ...prev, cmsStore: normalized }));
+    cmsStoreMemCache = { data: normalized, expiresAt: Date.now() + 30_000 };
     return normalized;
   } catch {
-    return cached ? normalizeCmsStore(cached) : createDefaultCmsStore();
+    const fallback = cached ? normalizeCmsStore(cached) : createDefaultCmsStore();
+    cmsStoreMemCache = { data: fallback, expiresAt: Date.now() + 10_000 };
+    return fallback;
   }
 }
 
 async function writeCmsStoreDirect(data: CmsStoreData): Promise<void> {
+  cmsStoreMemCache = { data, expiresAt: Date.now() + 30_000 };
+  invalidatePublicReadCaches({ posts: true });
   writeRuntimeCache((prev) => ({ ...prev, cmsStore: data }));
   const cfg = getSupabaseConfig();
   if (!cfg.storageUrl || !hasTrueSecretKey(cfg)) return;
   await ensureCmsMetaBucket();
-  const res = await fetch(`${cfg.storageUrl}/object/${CMS_META_BUCKET}/${CMS_META_OBJECT}`, {
+  const res = await fetchWithTimeout(`${cfg.storageUrl}/object/${CMS_META_BUCKET}/${CMS_META_OBJECT}`, {
     method: 'POST',
     headers: {
       apikey: cfg.secretKey,
@@ -833,12 +940,12 @@ async function getTableColumns(tableName: string): Promise<Set<string>> {
   const apiKey = cfg.secretKey || cfg.publishableKey;
   if (!cfg.restUrl || !apiKey) return new Set();
   try {
-    const res = await fetch(`${cfg.restUrl}/`, {
+    const res = await fetchWithTimeout(`${cfg.restUrl}/`, {
       headers: {
         apikey: apiKey,
         Accept: 'application/openapi+json',
       },
-    });
+    }, 6000);
     if (!res.ok) return new Set();
     const spec = (await res.json()) as {
       definitions?: Record<string, { properties?: Record<string, unknown> }>;
@@ -921,12 +1028,12 @@ async function verifyMasterOrWebsiteAdminDetailed(
   let userRes: globalThis.Response | null = null;
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      const r = await fetch(`${cfg.authUrl}/user`, {
+      const r = await fetchWithTimeout(`${cfg.authUrl}/user`, {
         headers: {
           apikey: authApiKey,
           Authorization: `Bearer ${accessToken}`,
         },
-      });
+      }, 6000);
       userRes = r;
       if (r.ok || r.status < 500) break;
     } catch {
@@ -966,7 +1073,7 @@ async function verifyMasterOrWebsiteAdminDetailed(
     for (const headers of candidates) {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         try {
-          const res = await fetch(`${cfg.restUrl}${pathAndQuery}`, { headers });
+          const res = await fetchWithTimeout(`${cfg.restUrl}${pathAndQuery}`, { headers }, 6000);
           if (res.ok) {
             const rows = (await res.json()) as Array<Record<string, unknown>>;
             if (Array.isArray(rows) && rows.length > 0) return { ok: true, rows };
@@ -1180,7 +1287,7 @@ async function promoteDueScheduledPosts(): Promise<number> {
 
     let promoted = 0;
     for (const item of dueIds) {
-      const patchRes = await fetch(
+      const patchRes = await fetchWithTimeout(
         `${cfg.restUrl}/blog_posts?id=eq.${encodeURIComponent(
           item.id
         )}&website_id=eq.${encodeURIComponent(WEBSITE_ID)}`,
@@ -1202,6 +1309,9 @@ async function promoteDueScheduledPosts(): Promise<number> {
           }
         });
       }
+    }
+    if (promoted > 0) {
+      invalidatePublicReadCaches({ posts: true });
     }
     return promoted;
   } catch {
@@ -1275,7 +1385,16 @@ function getSnapshotPublishedPosts(store: CmsStoreData): EnrichedBlogPost[] {
 }
 
 async function fetchPublishedAmityPosts(): Promise<EnrichedBlogPost[]> {
-  await promoteDueScheduledPosts();
+  const now = Date.now();
+  if (publishedPostsMemCache && publishedPostsMemCache.expiresAt > now) {
+    return publishedPostsMemCache.data;
+  }
+
+  if (now - lastScheduledCheckAt > 60_000) {
+    lastScheduledCheckAt = now;
+    await promoteDueScheduledPosts();
+  }
+
   const cfg = getSupabaseConfig();
   const readKey = cfg.secretKey || cfg.publishableKey;
   const store = await readCmsStore();
@@ -1290,7 +1409,9 @@ async function fetchPublishedAmityPosts(): Promise<EnrichedBlogPost[]> {
   };
 
   if (!cfg.restUrl || !readKey) {
-    return coldFallback();
+    const posts = coldFallback();
+    publishedPostsMemCache = { data: posts, expiresAt: Date.now() + 20_000 };
+    return posts;
   }
 
   const endpoint = `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
@@ -1298,7 +1419,7 @@ async function fetchPublishedAmityPosts(): Promise<EnrichedBlogPost[]> {
   )}&status=eq.published&order=published_at.desc.nullslast,created_at.desc&select=*`;
 
   try {
-    const res = await fetch(endpoint, { headers: buildSupabaseHeaders(readKey) });
+    const res = await fetchWithTimeout(endpoint, { headers: buildSupabaseHeaders(readKey) }, 8000);
     if (!res.ok) {
       return coldFallback();
     }
@@ -1313,16 +1434,20 @@ async function fetchPublishedAmityPosts(): Promise<EnrichedBlogPost[]> {
 
     if (enriched.length > 0) {
       syncPublishedPostsMirror(enriched, { replaceAll: true });
+      publishedPostsMemCache = { data: enriched, expiresAt: Date.now() + 30_000 };
       return enriched;
     }
 
     if (hasTrueSecretKey(cfg)) {
       syncPublishedPostsMirror([], { replaceAll: true });
+      publishedPostsMemCache = { data: [], expiresAt: Date.now() + 30_000 };
       return [];
     }
 
     // Production without a service/secret key: Supabase RLS may silently return [] on anon read
-    return coldFallback();
+    const fallback = coldFallback();
+    publishedPostsMemCache = { data: fallback, expiresAt: Date.now() + 20_000 };
+    return fallback;
   } catch {
     return coldFallback();
   }
@@ -1342,11 +1467,12 @@ async function getAdminDatabaseDiagnostics(publishedBlogCountFromAdmin?: number)
     return { hasSecretKey: false, publicBlogReadOk: false };
   }
   try {
-    const anonRes = await fetch(
+    const anonRes = await fetchWithTimeout(
       `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
         WEBSITE_ID
       )}&status=eq.published&select=id&limit=1`,
-      { headers: buildSupabaseHeaders(pubKey) }
+      { headers: buildSupabaseHeaders(pubKey) },
+      5000
     );
     if (!anonRes.ok) {
       return { hasSecretKey: false, publicBlogReadOk: false };
@@ -1696,21 +1822,100 @@ function injectNotFoundIntoHtml(html: string): string {
     );
 }
 
+const STATIC_ROUTE_SEO: Record<string, { title: string; description: string }> = {
+  '/': {
+    title: 'Amity University Online | UGC-Entitled Online Degrees',
+    description:
+      'Apply for UGC-entitled Online MBA, BBA, BCA, MCA, B.Com & BA degrees from Amity University Online with No-Cost EMI and career support.',
+  },
+  '/programs': {
+    title: 'Online UG & PG Degree Programs | Amity University Online',
+    description:
+      'Compare all 13 UGC-entitled Online UG, PG, and Integrated Dual Degree programs at Amity University Online including MBA, MCA, BBA, BCA, B.Com, and M.Sc.',
+  },
+  '/career-services': {
+    title: 'Career Services & Placements | Amity University Online',
+    description:
+      'Explore Amity University Online placement assistance, AI resume builder, virtual job fairs, mock interviews, and 450+ corporate hiring partners.',
+  },
+  '/scholarships': {
+    title: 'Scholarships & Zero-Cost EMI | Amity University Online',
+    description:
+      'Discover merit scholarships, defence & alumni concessions, and flexible Zero-Cost EMI plans for Amity University Online UG and PG degree programs.',
+  },
+  '/about-us': {
+    title: 'About Us & Global Accreditations | Amity University Online',
+    description:
+      'Learn about Amity University Online — UGC-entitled digital campus with WASC, WES, AICTE, NIRF, and QS global recognitions serving 250,000+ learners.',
+  },
+  '/contact-us': {
+    title: 'Contact Us & Admissions Helpline | Amity University Online',
+    description:
+      'Connect with the Amity University Online admissions desk (+91 6388603391) for course fees, eligibility checks, counselling, and application support.',
+  },
+  '/blogs': {
+    title: 'Official Blog & Career Insights | Amity University Online',
+    description:
+      'Read UGC-entitled online degree guides, admission updates, fee schedules, and career resources from Amity University Online.',
+  },
+};
+
 function injectPageCanonicalIntoHtml(html: string, reqPath: string, origin: string): string {
-  if (!origin) return html;
   const clean = reqPath.replace(/\/+$/, '') || '/';
   const canonicalPath = clean === '/' ? '/' : `${clean}/`;
-  const canonicalUrl = escapeHtml(`${origin}${canonicalPath}`);
-  const ogImgUrl = escapeHtml(`${origin}/og-cover.jpg`);
+  const canonicalUrl = origin ? escapeHtml(`${origin}${canonicalPath}`) : escapeHtml(canonicalPath);
+  const ogImgUrl = origin ? escapeHtml(`${origin}/og-cover.jpg`) : '/og-cover.jpg';
   const headExtras = [
     `<link rel="canonical" href="${canonicalUrl}" />`,
     `<meta property="og:url" content="${canonicalUrl}" />`,
   ].join('\n    ');
 
-  return html
+  let updated = html
     .replace('content="/og-cover.jpg"', `content="${ogImgUrl}"`)
     .replace('content="/og-cover.jpg"', `content="${ogImgUrl}"`)
     .replace('</head>', `    ${headExtras}\n  </head>`);
+
+  const routeSeo =
+    STATIC_ROUTE_SEO[clean] ||
+    (clean.startsWith('/programs/')
+      ? {
+          title: `${clean.replace('/programs/', '').toUpperCase()} Online Degree | ${UNIVERSITY_NAME}`,
+          description: `Explore curriculum, fees, eligibility, Zero-Cost EMI, and admission dates for ${clean
+            .replace('/programs/', '')
+            .toUpperCase()} at ${UNIVERSITY_NAME}.`,
+        }
+      : clean.startsWith('/blogs/category/')
+      ? STATIC_ROUTE_SEO['/blogs']
+      : null);
+
+  if (routeSeo) {
+    const safeTitle = escapeHtml(routeSeo.title);
+    const safeDesc = escapeHtml(routeSeo.description);
+    updated = updated
+      .replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`)
+      .replace(
+        /<meta\s+name="description"\s+content="[\s\S]*?"\s*\/?>/i,
+        `<meta name="description" content="${safeDesc}" />`
+      )
+      .replace(
+        /<meta\s+property="og:title"\s+content="[\s\S]*?"\s*\/?>/i,
+        `<meta property="og:title" content="${safeTitle}" />`
+      )
+      .replace(
+        /<meta\s+property="og:description"\s+content="[\s\S]*?"\s*\/?>/i,
+        `<meta property="og:description" content="${safeDesc}" />`
+      )
+      .replace(
+        /<meta\s+name="twitter:title"\s+content="[\s\S]*?"\s*\/?>/i,
+        `<meta name="twitter:title" content="${safeTitle}" />`
+      )
+      .replace(
+        /<meta\s+name="twitter:description"\s+content="[\s\S]*?"\s*\/?>/i,
+        `<meta name="twitter:description" content="${safeDesc}" />`
+      );
+  }
+
+  return updated;
 }
 
 const KNOWN_PROGRAM_SLUGS = new Set([
@@ -1887,8 +2092,21 @@ async function startServer() {
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  app.use(compression({ threshold: 1024 }));
 
   app.use((req: Request, res: Response, next: NextFunction) => {
+    const fwdProto = req.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+    const hostHeader = req.get('host') || '';
+    const hostLower = hostHeader.toLowerCase();
+    const isLocalHost =
+      hostLower.startsWith('localhost') ||
+      hostLower.startsWith('127.0.0.1') ||
+      hostLower.startsWith('0.0.0.0');
+
+    if (IS_PRODUCTION && fwdProto === 'http' && req.path !== '/api/health' && !isLocalHost && hostHeader) {
+      return res.redirect(301, `https://${hostHeader}${req.originalUrl}`);
+    }
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader(
@@ -1904,7 +2122,7 @@ async function startServer() {
           "script-src 'self'",
           "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
           "font-src 'self' https://fonts.gstatic.com data:",
-          "img-src 'self' data: https:",
+          "img-src 'self' data: blob: https:",
           "connect-src 'self'",
           "object-src 'none'",
           "base-uri 'self'",
@@ -1915,7 +2133,7 @@ async function startServer() {
           "script-src 'self' 'unsafe-inline'",
           "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
           "font-src 'self' https://fonts.gstatic.com data:",
-          "img-src 'self' data: https:",
+          "img-src 'self' data: blob: https:",
           "connect-src 'self' ws: wss: https:",
           "object-src 'none'",
           "base-uri 'self'",
@@ -1924,7 +2142,7 @@ async function startServer() {
 
     res.setHeader('Content-Security-Policy', csp);
 
-    if (IS_PRODUCTION && (req.secure || req.get('x-forwarded-proto') === 'https')) {
+    if (IS_PRODUCTION && (req.secure || fwdProto === 'https')) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
 
@@ -1956,27 +2174,65 @@ async function startServer() {
   const leadLimiter = createRateLimiter(20, 15 * 60 * 1000);
   const authLimiter = createRateLimiter(15, 15 * 60 * 1000);
 
-  app.use('/api', apiLimiter);
-
-  // Automatic background promotion of due scheduled blog posts
-  setInterval(() => {
-    promoteDueScheduledPosts().catch(() => undefined);
-  }, 30_000);
-
-  app.get('/api/health', (_req: Request, res: Response) => {
+  // Fast non-rate-limited health probe for Render & daily monitoring
+  app.get('/api/health', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
     const cfg = getSupabaseConfig();
     const databaseConfigured = Boolean(cfg.restUrl && (cfg.secretKey || cfg.publishableKey));
-    res.json({
-      ok: true,
+    const checkDb = req.query.check === 'db';
+
+    let dbConnected: boolean | null = null;
+    let dbLatencyMs: number | null = null;
+
+    if (checkDb && databaseConfigured) {
+      const now = Date.now();
+      if (lastHealthDbProbe && now - lastHealthDbProbe.checkedAt < 15_000) {
+        dbConnected = lastHealthDbProbe.dbConnected;
+        dbLatencyMs = lastHealthDbProbe.dbLatencyMs;
+      } else {
+        const readKey = cfg.secretKey || cfg.publishableKey;
+        const started = Date.now();
+        try {
+          const r = await fetchWithTimeout(
+            `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&select=id&limit=1`,
+            { headers: buildSupabaseHeaders(readKey) },
+            5000
+          );
+          dbLatencyMs = Date.now() - started;
+          dbConnected = r.ok;
+        } catch {
+          dbLatencyMs = Date.now() - started;
+          dbConnected = false;
+        }
+        lastHealthDbProbe = {
+          checkedAt: now,
+          dbConnected,
+          dbLatencyMs,
+        };
+      }
+    }
+
+    const healthy = !checkDb || !databaseConfigured || dbConnected === true;
+    res.status(healthy ? 200 : 503).json({
+      ok: healthy,
       databaseConfigured,
+      ...(checkDb ? { dbConnected, dbLatencyMs } : {}),
       hasSecretKey: hasTrueSecretKey(cfg),
       provider: databaseConfigured ? 'supabase' : 'none',
       websiteId: WEBSITE_ID,
       websiteName: WEBSITE_NAME,
       universityName: UNIVERSITY_NAME,
       environment: IS_PRODUCTION ? 'production' : 'development',
+      uptimeSeconds: Math.round(process.uptime()),
     });
   });
+
+  app.use('/api', apiLimiter);
+
+  // Automatic background promotion of due scheduled blog posts
+  setInterval(() => {
+    promoteDueScheduledPosts().catch(() => undefined);
+  }, 60_000);
 
   // Public admin registration is permanently disabled — only Master Admin can create users
   app.get('/api/blog-admin/status', (_req: Request, res: Response) => {
@@ -2013,10 +2269,10 @@ async function startServer() {
     const authApiKey = cfg.publishableKey || cfg.secretKey;
     if (cfg.authUrl && cfg.restUrl && cfg.secretKey && authApiKey) {
       try {
-        const usersRes = await fetch(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
+        const usersRes = await fetchWithTimeout(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
           headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
         });
-        const adminsRes = await fetch(`${cfg.restUrl}/blog_admins?select=user_id,role,website_id`, {
+        const adminsRes = await fetchWithTimeout(`${cfg.restUrl}/blog_admins?select=user_id,role,website_id`, {
           headers: buildSupabaseHeaders(cfg.secretKey),
         });
         if (usersRes.ok && adminsRes.ok) {
@@ -2044,7 +2300,7 @@ async function startServer() {
             if (origin) {
               recoverPayload.redirect_to = `${origin}/admin/login`;
             }
-            await fetch(`${cfg.authUrl}/recover`, {
+            await fetchWithTimeout(`${cfg.authUrl}/recover`, {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -2094,7 +2350,7 @@ async function startServer() {
         });
       }
 
-      const updateRes = await fetch(`${cfg.authUrl}/admin/users/${encodeURIComponent(admin.id)}`, {
+      const updateRes = await fetchWithTimeout(`${cfg.authUrl}/admin/users/${encodeURIComponent(admin.id)}`, {
         method: 'PUT',
         headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
         body: JSON.stringify({ password: newPassword, email_confirm: true }),
@@ -2129,7 +2385,7 @@ async function startServer() {
     }
 
     try {
-      const tokenRes = await fetch(`${cfg.authUrl}/token?grant_type=password`, {
+      const tokenRes = await fetchWithTimeout(`${cfg.authUrl}/token?grant_type=password`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2215,7 +2471,7 @@ async function startServer() {
     }
 
     try {
-      const tokenRes = await fetch(`${cfg.authUrl}/token?grant_type=refresh_token`, {
+      const tokenRes = await fetchWithTimeout(`${cfg.authUrl}/token?grant_type=refresh_token`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2304,11 +2560,11 @@ async function startServer() {
 
     try {
       const [adminsRes, authUsersRes] = await Promise.all([
-        fetch(
+        fetchWithTimeout(
           `${cfg.restUrl}/blog_admins?select=user_id,role,website_id,created_at&order=created_at.asc`,
           { headers: buildSupabaseHeaders(cfg.secretKey) }
         ),
-        fetch(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
+        fetchWithTimeout(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
           headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
         }),
       ]);
@@ -2366,7 +2622,7 @@ async function startServer() {
       return { ok: false, status: 503, error: 'Supabase configuration missing.' };
     }
 
-    const listRes = await fetch(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
+    const listRes = await fetchWithTimeout(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
       headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
     });
     const listData = listRes.ok
@@ -2379,7 +2635,7 @@ async function startServer() {
     let targetUserId = existingAuthUser?.id || '';
 
     if (targetUserId) {
-      const existingAdminRes = await fetch(
+      const existingAdminRes = await fetchWithTimeout(
         `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
           targetUserId
         )}&select=user_id,role,website_id`,
@@ -2399,7 +2655,7 @@ async function startServer() {
           };
         }
         if (rows.length === 0) {
-          const updateRes = await fetch(
+          const updateRes = await fetchWithTimeout(
             `${cfg.authUrl}/admin/users/${encodeURIComponent(targetUserId)}`,
             {
               method: 'PUT',
@@ -2417,7 +2673,7 @@ async function startServer() {
         }
       }
     } else {
-      const createRes = await fetch(`${cfg.authUrl}/admin/users`, {
+      const createRes = await fetchWithTimeout(`${cfg.authUrl}/admin/users`, {
         method: 'POST',
         headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
         body: JSON.stringify({
@@ -2445,7 +2701,7 @@ async function startServer() {
       targetUserId = created.id;
     }
 
-    const insertAdminRes = await fetch(`${cfg.restUrl}/blog_admins`, {
+    const insertAdminRes = await fetchWithTimeout(`${cfg.restUrl}/blog_admins`, {
       method: 'POST',
       headers: buildSupabaseHeaders(cfg.secretKey),
       body: JSON.stringify({
@@ -2516,7 +2772,7 @@ async function startServer() {
     `;
 
     try {
-      const emailRes = await fetch('https://api.resend.com/emails', {
+      const emailRes = await fetchWithTimeout('https://api.resend.com/emails', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -2745,7 +3001,7 @@ async function startServer() {
 
       try {
         // Check if already authorized
-        const listRes = await fetch(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
+        const listRes = await fetchWithTimeout(`${cfg.authUrl}/admin/users?page=1&per_page=200`, {
           headers: buildSupabaseHeaders(cfg.secretKey, cfg.secretKey),
         });
         const listData = listRes.ok
@@ -2755,7 +3011,7 @@ async function startServer() {
           (u) => (u.email || '').toLowerCase() === email
         );
         if (existingAuthUser?.id) {
-          const existingAdminRes = await fetch(
+          const existingAdminRes = await fetchWithTimeout(
             `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
               existingAuthUser.id
             )}&select=user_id,role,website_id`,
@@ -2854,7 +3110,7 @@ async function startServer() {
         return res.status(503).json({ ok: false, error: 'Supabase configuration missing.' });
       }
 
-      const checkRes = await fetch(
+      const checkRes = await fetchWithTimeout(
         `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
           userId
         )}&select=user_id,role,website_id`,
@@ -2870,7 +3126,7 @@ async function startServer() {
         }
       }
 
-      const delRes = await fetch(
+      const delRes = await fetchWithTimeout(
         `${cfg.restUrl}/blog_admins?user_id=eq.${encodeURIComponent(
           userId
         )}&website_id=eq.${encodeURIComponent(WEBSITE_ID)}`,
@@ -2984,11 +3240,11 @@ async function startServer() {
 
       try {
         if (useSecretKey) {
-          const bucketCheck = await fetch(`${cfg.storageUrl}/bucket/${BLOG_STORAGE_BUCKET}`, {
+          const bucketCheck = await fetchWithTimeout(`${cfg.storageUrl}/bucket/${BLOG_STORAGE_BUCKET}`, {
             headers: buildSupabaseHeaders(cfg.secretKey),
           });
           if (!bucketCheck.ok) {
-            await fetch(`${cfg.storageUrl}/bucket`, {
+            await fetchWithTimeout(`${cfg.storageUrl}/bucket`, {
               method: 'POST',
               headers: buildSupabaseHeaders(cfg.secretKey),
               body: JSON.stringify({
@@ -3002,7 +3258,7 @@ async function startServer() {
           }
         }
 
-        const uploadRes = await fetch(
+        const uploadRes = await fetchWithTimeout(
           `${cfg.storageUrl}/object/${BLOG_STORAGE_BUCKET}/${objectKey}`,
           {
             method: 'POST',
@@ -3013,7 +3269,8 @@ async function startServer() {
               'x-upsert': 'false',
             },
             body: new Uint8Array(buffer),
-          }
+          },
+          15000
         );
 
         if (!uploadRes.ok) {
@@ -3132,7 +3389,7 @@ async function startServer() {
 
     if (cfg.storageUrl && cfg.secretKey) {
       try {
-        const listRes = await fetch(`${cfg.storageUrl}/object/list/${BLOG_STORAGE_BUCKET}`, {
+        const listRes = await fetchWithTimeout(`${cfg.storageUrl}/object/list/${BLOG_STORAGE_BUCKET}`, {
           method: 'POST',
           headers: {
             apikey: cfg.secretKey,
@@ -3229,7 +3486,7 @@ async function startServer() {
       const safeName = path.basename(removed.storage_path.slice('local/'.length));
       await fs.promises.unlink(path.join(LOCAL_BLOG_UPLOADS_DIR, safeName)).catch(() => undefined);
     } else if (cfg.storageUrl && hasTrueSecretKey(cfg) && removed.storage_path.startsWith(`${WEBSITE_ID}/`)) {
-      await fetch(
+      await fetchWithTimeout(
         `${cfg.storageUrl}/object/${BLOG_STORAGE_BUCKET}/${removed.storage_path}`,
         {
           method: 'DELETE',
@@ -3248,7 +3505,7 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const cfg = getSupabaseConfig();
     const store = await readCmsStore();
-    const postsRes = await fetch(
+    const postsRes = await fetchWithTimeout(
       `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
         WEBSITE_ID
       )}&select=id`,
@@ -3331,7 +3588,7 @@ async function startServer() {
   app.delete('/api/admin/categories/:id', checkSameOrigin, requireBlogAdmin, async (req: AuthedRequest, res: Response) => {
     const id = sanitizeText(req.params.id, 64);
     const cfg = getSupabaseConfig();
-    const r = await fetch(
+    const r = await fetchWithTimeout(
       `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&select=id`,
       { headers: buildAdminRestHeaders(cfg, req.blogAdmin!) }
     );
@@ -3361,7 +3618,7 @@ async function startServer() {
     res.setHeader('Cache-Control', 'no-store');
     const store = await readCmsStore();
     const cfg = getSupabaseConfig();
-    const r = await fetch(
+    const r = await fetchWithTimeout(
       `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&select=id`,
       { headers: buildAdminRestHeaders(cfg, req.blogAdmin!) }
     ).catch(() => null);
@@ -3435,7 +3692,7 @@ async function startServer() {
   app.delete('/api/admin/authors/:id', checkSameOrigin, requireBlogAdmin, async (req: AuthedRequest, res: Response) => {
     const id = sanitizeText(req.params.id, 64);
     const cfg = getSupabaseConfig();
-    const r = await fetch(
+    const r = await fetchWithTimeout(
       `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(WEBSITE_ID)}&select=id`,
       { headers: buildAdminRestHeaders(cfg, req.blogAdmin!) }
     );
@@ -3507,13 +3764,13 @@ async function startServer() {
 
     try {
       const [blogsRes, leadsRes, store] = await Promise.all([
-        fetch(
+        fetchWithTimeout(
           `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
             WEBSITE_ID
           )}&order=updated_at.desc&select=*`,
           { headers: sbHeaders }
         ),
-        fetch(`${cfg.restUrl}/leads?order=created_at.desc&select=*`, {
+        fetchWithTimeout(`${cfg.restUrl}/leads?order=created_at.desc&select=*`, {
           headers: sbHeaders,
         }),
         readCmsStore(),
@@ -3604,7 +3861,7 @@ async function startServer() {
       )}&order=updated_at.desc&select=*`;
 
       const [sbRes, store] = await Promise.all([
-        fetch(endpoint, { headers: sbHeaders }),
+        fetchWithTimeout(endpoint, { headers: sbHeaders }),
         readCmsStore(),
       ]);
       if (!sbRes.ok) {
@@ -3652,7 +3909,7 @@ async function startServer() {
     const payload = validated.data;
 
     try {
-      const slugCheck = await fetch(
+      const slugCheck = await fetchWithTimeout(
         `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
           WEBSITE_ID
         )}&slug=eq.${encodeURIComponent(payload.slug)}&select=id`,
@@ -3674,7 +3931,7 @@ async function startServer() {
             : `/blogs/${finalSlug}/`
           : payload.canonical_url;
 
-      const sbRes = await fetch(`${cfg.restUrl}/blog_posts`, {
+      const sbRes = await fetchWithTimeout(`${cfg.restUrl}/blog_posts`, {
         method: 'POST',
         headers: {
           ...sbHeaders,
@@ -3741,7 +3998,7 @@ async function startServer() {
       const admin = req.blogAdmin!;
       const sbHeaders = buildAdminRestHeaders(cfg, admin);
 
-      const existingRes = await fetch(
+      const existingRes = await fetchWithTimeout(
         `${cfg.restUrl}/blog_posts?id=eq.${encodeURIComponent(id)}&website_id=eq.${encodeURIComponent(
           WEBSITE_ID
         )}&select=*`,
@@ -3754,7 +4011,7 @@ async function startServer() {
       const newSlug = `${orig.slug}-copy-${crypto.randomBytes(2).toString('hex')}`;
       const nowIso = new Date().toISOString();
 
-      const createRes = await fetch(`${cfg.restUrl}/blog_posts`, {
+      const createRes = await fetchWithTimeout(`${cfg.restUrl}/blog_posts`, {
         method: 'POST',
         headers: {
           ...sbHeaders,
@@ -3827,7 +4084,7 @@ async function startServer() {
     const payload = validated.data;
 
     try {
-      const existingRes = await fetch(
+      const existingRes = await fetchWithTimeout(
         `${cfg.restUrl}/blog_posts?id=eq.${encodeURIComponent(id)}&website_id=eq.${encodeURIComponent(
           WEBSITE_ID
         )}&select=*`,
@@ -3845,7 +4102,7 @@ async function startServer() {
       }
       const existing = existingRows[0];
 
-      const slugCheck = await fetch(
+      const slugCheck = await fetchWithTimeout(
         `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
           WEBSITE_ID
         )}&slug=eq.${encodeURIComponent(payload.slug)}&id=neq.${encodeURIComponent(id)}&select=id`,
@@ -3870,7 +4127,7 @@ async function startServer() {
             : `/blogs/${finalSlug}/`
           : payload.canonical_url;
 
-      const sbRes = await fetch(
+      const sbRes = await fetchWithTimeout(
         `${cfg.restUrl}/blog_posts?id=eq.${encodeURIComponent(id)}&website_id=eq.${encodeURIComponent(
           WEBSITE_ID
         )}`,
@@ -3952,7 +4209,7 @@ async function startServer() {
     const sbHeaders = buildAdminRestHeaders(cfg, admin);
 
     try {
-      const sbRes = await fetch(
+      const sbRes = await fetchWithTimeout(
         `${cfg.restUrl}/blog_posts?id=eq.${encodeURIComponent(id)}&website_id=eq.${encodeURIComponent(
           WEBSITE_ID
         )}&select=id,slug`,
@@ -4022,7 +4279,7 @@ async function startServer() {
     const tableName = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(rawTableName) ? rawTableName : 'leads';
 
     try {
-      const sbRes = await fetch(`${cfg.restUrl}/${tableName}?order=created_at.desc&select=*`, {
+      const sbRes = await fetchWithTimeout(`${cfg.restUrl}/${tableName}?order=created_at.desc&select=*`, {
         headers: buildAdminRestHeaders(cfg, admin),
       });
       if (!sbRes.ok) {
@@ -4094,7 +4351,7 @@ async function startServer() {
     const rawTableName = process.env.SUPABASE_TABLE_NAME?.trim() || 'leads';
     const tableName = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(rawTableName) ? rawTableName : 'leads';
 
-    const r = await fetch(`${cfg.restUrl}/${tableName}?id=eq.${encodeURIComponent(id)}`, {
+    const r = await fetchWithTimeout(`${cfg.restUrl}/${tableName}?id=eq.${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: buildAdminRestHeaders(cfg, req.blogAdmin!),
       body: JSON.stringify({ crm_status: nextStatus }),
@@ -4108,7 +4365,7 @@ async function startServer() {
     const rawTableName = process.env.SUPABASE_TABLE_NAME?.trim() || 'leads';
     const tableName = /^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(rawTableName) ? rawTableName : 'leads';
 
-    const sbRes = await fetch(`${cfg.restUrl}/${tableName}?order=created_at.desc&select=*`, {
+    const sbRes = await fetchWithTimeout(`${cfg.restUrl}/${tableName}?order=created_at.desc&select=*`, {
       headers: buildAdminRestHeaders(cfg, req.blogAdmin!),
     });
     if (!sbRes.ok) return res.status(502).json({ ok: false, error: 'Export query failed.' });
@@ -4515,6 +4772,14 @@ ${itemsXml}
 
   if (IS_PRODUCTION) {
     const distDir = path.resolve(__dirname, 'dist');
+    const getProdIndexHtml = (): string | null => {
+      if (prodIndexHtmlCache !== null) return prodIndexHtmlCache;
+      const indexPath = path.join(distDir, 'index.html');
+      if (!fs.existsSync(indexPath)) return null;
+      prodIndexHtmlCache = fs.readFileSync(indexPath, 'utf8');
+      return prodIndexHtmlCache;
+    };
+
     app.use(
       express.static(distDir, {
         maxAge: '7d',
@@ -4522,6 +4787,10 @@ ${itemsXml}
         setHeaders: (res, filePath) => {
           if (filePath.endsWith('.html')) {
             res.setHeader('Cache-Control', 'no-cache');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=86400');
           }
         },
       })
@@ -4529,15 +4798,14 @@ ${itemsXml}
 
     app.get(['/blogs/:slug', '/blog/:slug'], async (req: Request, res: Response, next: NextFunction) => {
       if (req.params.slug === 'category') return next();
-      const indexPath = path.join(distDir, 'index.html');
-      if (!fs.existsSync(indexPath)) return res.status(404).send('Build output not found.');
-      return handleBlogArticleSsr(req, res, async (raw) => raw);
+      const prodHtml = getProdIndexHtml();
+      if (!prodHtml) return res.status(404).send('Build output not found.');
+      return handleBlogArticleSsr(req, res, async () => prodHtml);
     });
 
     app.get('/admin*', (_req: Request, res: Response) => {
-      const indexPath = path.join(distDir, 'index.html');
-      if (!fs.existsSync(indexPath)) return res.status(404).send('Build output not found.');
-      const html = fs.readFileSync(indexPath, 'utf8');
+      const html = getProdIndexHtml();
+      if (!html) return res.status(404).send('Build output not found.');
       return res
         .status(200)
         .set({ 'Content-Type': 'text/html', 'Cache-Control': 'no-cache' })
@@ -4545,12 +4813,11 @@ ${itemsXml}
     });
 
     app.get('*', (req: Request, res: Response) => {
-      const indexPath = path.join(distDir, 'index.html');
-      if (!fs.existsSync(indexPath)) return res.status(404).send('Build output not found.');
+      const rawHtml = getProdIndexHtml();
+      if (!rawHtml) return res.status(404).send('Build output not found.');
       if (/\.[a-z0-9]{1,8}$/i.test(req.path)) {
         return res.status(404).type('text/plain').send('Not Found');
       }
-      const rawHtml = fs.readFileSync(indexPath, 'utf8');
       if (!isKnownPageRoute(req.path)) {
         return res
           .status(404)

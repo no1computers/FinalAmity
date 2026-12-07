@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { Header } from './components/Header';
 import { HeroBannerSlider } from './components/HeroBannerSlider';
 import { RankingAccreditation } from './components/RankingAccreditation';
@@ -14,13 +14,35 @@ import { BlogSection } from './components/BlogSection';
 import { FAQ } from './components/FAQ';
 import { ConnectQueriesCTA } from './components/ConnectQueriesCTA';
 import { Footer } from './components/Footer';
-import { ApplyModal, BlogLeadContext } from './components/ApplyModal';
-import { OfficialPageKey, OfficialPages } from './components/OfficialPages';
-import { ProgramDetailsPage } from './components/ProgramDetailsPage';
-import { PublicBlogPages } from './components/PublicBlogPages';
+import type { BlogLeadContext } from './components/ApplyModal';
+import type { OfficialPageKey } from './components/OfficialPages';
 import { AdminAuthProvider } from './components/admin/AdminAuthContext';
-import { AdminRouter } from './components/admin/AdminRouter';
-import { getProgramDetailBySlug } from './data/programDetailsData';
+import { getProgramSeoBySlug } from './utils/programRouteMeta';
+
+const ApplyModal = lazy(() =>
+  import('./components/ApplyModal').then((m) => ({ default: m.ApplyModal }))
+);
+const OfficialPages = lazy(() =>
+  import('./components/OfficialPages').then((m) => ({ default: m.OfficialPages }))
+);
+const ProgramDetailsPage = lazy(() =>
+  import('./components/ProgramDetailsPage').then((m) => ({ default: m.ProgramDetailsPage }))
+);
+const PublicBlogPages = lazy(() =>
+  import('./components/PublicBlogPages').then((m) => ({ default: m.PublicBlogPages }))
+);
+const AdminRouter = lazy(() =>
+  import('./components/admin/AdminRouter').then((m) => ({ default: m.AdminRouter }))
+);
+
+const RouteLoadingFallback: React.FC = () => (
+  <div className="min-h-screen bg-white flex items-center justify-center p-6">
+    <div className="text-center space-y-2">
+      <div className="w-8 h-8 border-2 border-[#13294b] border-t-transparent rounded-full animate-spin mx-auto" />
+      <p className="text-xs font-medium text-slate-500">Loading Amity University Online...</p>
+    </div>
+  </div>
+);
 
 function AppShell() {
   const [pathname, setPathname] = useState(() => {
@@ -73,7 +95,7 @@ function AppShell() {
   const isProgramsIndexRoute = cleanPathname === '/programs';
   const matchedProgram =
     programRouteMatch && programRouteMatch[1]
-      ? getProgramDetailBySlug(programRouteMatch[1])
+      ? getProgramSeoBySlug(programRouteMatch[1])
       : null;
   const isProgramRoute = isProgramsIndexRoute || Boolean(matchedProgram);
   const isNotFoundRoute =
@@ -113,6 +135,11 @@ function AppShell() {
       ogImage.content = `${origin}/og-cover.jpg`;
     }
 
+    const setMetaContent = (selector: string, val: string) => {
+      const el = document.querySelector<HTMLMetaElement>(selector);
+      if (el) el.content = val;
+    };
+
     const robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
     if (isNotFoundRoute) {
       if (robots) robots.content = 'noindex, nofollow';
@@ -123,21 +150,42 @@ function AppShell() {
     if (robots) {
       robots.content = 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
     }
+
+    let nextTitle = 'Amity University Online | UGC-Entitled Online Degrees';
+    let nextDesc =
+      'Apply for UGC-entitled Online MBA, BBA, BCA, MCA, B.Com & BA degrees from Amity University Online with No-Cost EMI and career support.';
+
     if (officialPageKey === 'career-services') {
-      document.title = 'Career Services & Placements | Amity University Online';
+      nextTitle = 'Career Services & Placements | Amity University Online';
+      nextDesc =
+        'Explore Amity University Online placement assistance, AI resume builder, virtual job fairs, mock interviews, and 450+ corporate hiring partners.';
     } else if (officialPageKey === 'scholarships') {
-      document.title = 'Scholarships & Zero-Cost EMI | Amity University Online';
+      nextTitle = 'Scholarships & Zero-Cost EMI | Amity University Online';
+      nextDesc =
+        'Discover merit scholarships, defence & alumni concessions, and flexible Zero-Cost EMI plans for Amity University Online UG and PG degree programs.';
     } else if (officialPageKey === 'about-us') {
-      document.title = 'About Us & Global Accreditations | Amity University Online';
+      nextTitle = 'About Us & Global Accreditations | Amity University Online';
+      nextDesc =
+        'Learn about Amity University Online — UGC-entitled digital campus with WASC, WES, AICTE, NIRF, and QS global recognitions serving 250,000+ learners.';
     } else if (officialPageKey === 'contact-us') {
-      document.title = 'Contact Us & Admissions Helpline | Amity University Online';
+      nextTitle = 'Contact Us & Admissions Helpline | Amity University Online';
+      nextDesc =
+        'Connect with the Amity University Online admissions desk (+91 6388603391) for course fees, eligibility checks, counselling, and application support.';
     } else if (matchedProgram) {
-      document.title = `${matchedProgram.fullTitle} | Amity University Online`;
+      nextTitle = `${matchedProgram.fullTitle} | Amity University Online`;
+      nextDesc = matchedProgram.description;
     } else if (isProgramsIndexRoute) {
-      document.title = 'Online UG & PG Degree Programs | Amity University Online';
-    } else {
-      document.title = 'Amity University Online | UGC-Entitled Online Degrees';
+      nextTitle = 'Online UG & PG Degree Programs | Amity University Online';
+      nextDesc =
+        'Compare all 13 UGC-entitled Online UG, PG, and Integrated Dual Degree programs at Amity University Online including MBA, MCA, BBA, BCA, B.Com, and M.Sc.';
     }
+
+    document.title = nextTitle;
+    setMetaContent('meta[name="description"]', nextDesc);
+    setMetaContent('meta[property="og:title"]', nextTitle);
+    setMetaContent('meta[property="og:description"]', nextDesc);
+    setMetaContent('meta[name="twitter:title"]', nextTitle);
+    setMetaContent('meta[name="twitter:description"]', nextDesc);
   }, [
     isAdminRoute,
     isBlogRoute,
@@ -175,65 +223,81 @@ function AppShell() {
   };
 
   if (isAdminRoute) {
-    return <AdminRouter pathname={pathname} onNavigate={navigate} />;
+    return (
+      <Suspense fallback={<RouteLoadingFallback />}>
+        <AdminRouter pathname={pathname} onNavigate={navigate} />
+      </Suspense>
+    );
   }
 
   if (isBlogRoute) {
     return (
-      <>
+      <Suspense fallback={<RouteLoadingFallback />}>
         <PublicBlogPages
           pathname={pathname}
           onNavigate={navigate}
           onOpenApplyModal={handleOpenModal}
         />
-        <ApplyModal
-          isOpen={modalOpen}
-          onClose={() => setModalOpen(false)}
-          defaultCourse={selectedCourse}
-          sourceEvent={sourceEvent}
-          blogContext={blogContext}
-        />
-      </>
+        {modalOpen && (
+          <Suspense fallback={null}>
+            <ApplyModal
+              isOpen={modalOpen}
+              onClose={() => setModalOpen(false)}
+              defaultCourse={selectedCourse}
+              sourceEvent={sourceEvent}
+              blogContext={blogContext}
+            />
+          </Suspense>
+        )}
+      </Suspense>
     );
   }
 
   if (officialPageKey) {
     return (
-      <>
+      <Suspense fallback={<RouteLoadingFallback />}>
         <OfficialPages
           page={officialPageKey}
           onNavigate={navigate}
           onOpenModal={handleOpenModal}
           onSelectProgramTab={(tab) => setProgramTab(tab)}
         />
-        <ApplyModal
-          isOpen={modalOpen}
-          onClose={() => setModalOpen(false)}
-          defaultCourse={selectedCourse}
-          sourceEvent={sourceEvent}
-          blogContext={blogContext}
-        />
-      </>
+        {modalOpen && (
+          <Suspense fallback={null}>
+            <ApplyModal
+              isOpen={modalOpen}
+              onClose={() => setModalOpen(false)}
+              defaultCourse={selectedCourse}
+              sourceEvent={sourceEvent}
+              blogContext={blogContext}
+            />
+          </Suspense>
+        )}
+      </Suspense>
     );
   }
 
   if (isProgramRoute) {
     return (
-      <>
+      <Suspense fallback={<RouteLoadingFallback />}>
         <ProgramDetailsPage
           slug={matchedProgram ? matchedProgram.slug : undefined}
           onNavigate={navigate}
           onOpenModal={handleOpenModal}
           onSelectProgramTab={(tab) => setProgramTab(tab)}
         />
-        <ApplyModal
-          isOpen={modalOpen}
-          onClose={() => setModalOpen(false)}
-          defaultCourse={selectedCourse}
-          sourceEvent={sourceEvent}
-          blogContext={blogContext}
-        />
-      </>
+        {modalOpen && (
+          <Suspense fallback={null}>
+            <ApplyModal
+              isOpen={modalOpen}
+              onClose={() => setModalOpen(false)}
+              defaultCourse={selectedCourse}
+              sourceEvent={sourceEvent}
+              blogContext={blogContext}
+            />
+          </Suspense>
+        )}
+      </Suspense>
     );
   }
 
@@ -278,14 +342,18 @@ function AppShell() {
             </div>
           </div>
         </main>
-        <Footer onOpenModal={handleOpenModal} />
-        <ApplyModal
-          isOpen={modalOpen}
-          onClose={() => setModalOpen(false)}
-          defaultCourse={selectedCourse}
-          sourceEvent={sourceEvent}
-          blogContext={blogContext}
-        />
+        <Footer onOpenModal={handleOpenModal} onNavigate={navigate} />
+        {modalOpen && (
+          <Suspense fallback={null}>
+            <ApplyModal
+              isOpen={modalOpen}
+              onClose={() => setModalOpen(false)}
+              defaultCourse={selectedCourse}
+              sourceEvent={sourceEvent}
+              blogContext={blogContext}
+            />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -390,13 +458,17 @@ function AppShell() {
       <Footer onOpenModal={handleOpenModal} onNavigate={navigate} />
 
       {/* 12. Application / Counselling Modal */}
-      <ApplyModal
-        isOpen={modalOpen}
-        onClose={() => setModalOpen(false)}
-        defaultCourse={selectedCourse}
-        sourceEvent={sourceEvent}
-        blogContext={blogContext}
-      />
+      {modalOpen && (
+        <Suspense fallback={null}>
+          <ApplyModal
+            isOpen={modalOpen}
+            onClose={() => setModalOpen(false)}
+            defaultCourse={selectedCourse}
+            sourceEvent={sourceEvent}
+            blogContext={blogContext}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

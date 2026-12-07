@@ -1,0 +1,44 @@
+# Render Blueprint for Amity University Online Portal
+# Important Hosting Note:
+# Render's Free tier spins services down after 15 minutes of inactivity, causing 30-50s cold starts
+# on the first visit after sleep. Use `plan: starter` (or higher) for zero-sleep Always-On hosting.
+
+services:
+  - type: web
+    name: amity-online-admission
+    runtime: node
+    plan: starter
+    region: singapore
+    autoDeploy: true
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: 22.18.0
+      - key: WEBSITE_ID
+        value: amity
+      - key: WEBSITE_NAME
+        value: Amity
+      - key: UNIVERSITY_NAME
+        value: Amity University Online
+      - key: SUPABASE_TABLE_NAME
+        value: leads
+      - key: APP_URL
+        value: https://amityonlineadmission.com
+      - key: SUPABASE_API_URL
+        sync: false
+      - key: SUPABASE_API_KEY
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: LEAD_WEBHOOK_URL
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM_EMAIL
+        sync: false
+      - key: MASTER_ADMIN_EMAIL
+        sync: false

@@ -96,6 +96,7 @@ export const GlobalPresenceSection: React.FC = () => {
                       src={campus.image}
                       alt={campus.alt}
                       loading="lazy"
+                      decoding="async"
                       className="absolute inset-0 w-full h-full object-cover object-center transition-transform duration-700"
                     />
 

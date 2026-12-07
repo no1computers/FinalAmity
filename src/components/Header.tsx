@@ -87,6 +87,10 @@ export const Header: React.FC<HeaderProps> = ({
               <img
                 src="/assets/aistudio/image_d37280ba.png"
                 alt="Amity University Online"
+                width={160}
+                height={65}
+                fetchPriority="high"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-contain"
               />

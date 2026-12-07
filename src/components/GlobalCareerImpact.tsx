@@ -234,6 +234,8 @@ export const GlobalCareerImpact: React.FC<GlobalCareerImpactProps> = ({ onOpenMo
                       <img
                         src={slide.image}
                         alt={slide.title}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover object-center"
                       />
                     </div>

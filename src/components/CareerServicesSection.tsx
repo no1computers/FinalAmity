@@ -89,7 +89,10 @@ export const CareerServicesSection: React.FC<CareerServicesSectionProps> = ({
                 <img
                   src={card.image}
                   alt={card.alt}
+                  width={524}
+                  height={340}
                   loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-cover object-center"
                 />
               </div>

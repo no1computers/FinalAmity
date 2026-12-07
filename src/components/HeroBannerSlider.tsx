@@ -105,6 +105,10 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({ onOpenModal 
           <img
             src={heroLearnersClean}
             alt="Amity University Online Learners"
+            width={1200}
+            height={896}
+            fetchPriority="high"
+            decoding="async"
             className="w-full h-full object-cover object-top"
           />
         </div>
@@ -168,6 +172,9 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({ onOpenModal 
                     <img
                       src={card.image}
                       alt={`${card.degree} ${card.subtitle}`}
+                      width={144}
+                      height={72}
+                      decoding="async"
                       className="w-full h-full object-cover object-top rounded-t-[10px] group-hover:scale-105 transition-transform duration-300"
                     />
                     {card.badgeText && card.badgeVariant === 'women' && (
@@ -222,6 +229,9 @@ export const HeroBannerSlider: React.FC<HeroBannerSliderProps> = ({ onOpenModal 
         <img
           src={heroLearnersClean}
           alt="Amity University Online Learners"
+          width={1200}
+          height={896}
+          decoding="async"
           className="w-full h-full object-cover object-[50%_18%]"
         />
       </div>
