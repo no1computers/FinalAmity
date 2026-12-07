@@ -8,6 +8,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { AdminLeadRecord, formatBlogDisplayDate } from '../../data/blogData';
+import { safeParseJsonResponse } from '../../utils/imageUpload';
 import { useAdminAuth } from './AdminAuthContext';
 
 export const AdminLeadsPage: React.FC = () => {
@@ -55,16 +56,16 @@ export const AdminLeadsPage: React.FC = () => {
     setError('');
     try {
       const res = await authFetch(`/api/admin/leads?${buildQueryString(true)}`);
-      const data = (await res.json()) as {
+      const data = await safeParseJsonResponse<{
         ok?: boolean;
         leads?: AdminLeadRecord[];
         total?: number;
         universities?: string[];
         courses?: string[];
         error?: string;
-      };
-      if (!res.ok || !data.ok) {
-        setError(data.error || 'Could not load student leads from Supabase.');
+      }>(res);
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || 'Could not load student leads from Supabase.');
         return;
       }
       setLeads(data.leads || []);
@@ -83,26 +84,39 @@ export const AdminLeadsPage: React.FC = () => {
   }, [loadLeads]);
 
   const handleStatusChange = async (leadId: string, nextStatus: string) => {
-    const res = await authFetch(`/api/admin/leads/${encodeURIComponent(leadId)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ crm_status: nextStatus }),
-    });
-    if (res.ok) {
-      setLeads((prev) =>
-        prev.map((l) => (l.id === leadId ? { ...l, crm_status: nextStatus } : l))
-      );
-      if (selectedLead?.id === leadId) {
-        setSelectedLead((prev) => (prev ? { ...prev, crm_status: nextStatus } : null));
+    setError('');
+    try {
+      const res = await authFetch(`/api/admin/leads/${encodeURIComponent(leadId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ crm_status: nextStatus }),
+      });
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (res.ok && data?.ok !== false) {
+        setLeads((prev) =>
+          prev.map((l) => (l.id === leadId ? { ...l, crm_status: nextStatus } : l))
+        );
+        if (selectedLead?.id === leadId) {
+          setSelectedLead((prev) => (prev ? { ...prev, crm_status: nextStatus } : null));
+        }
+      } else {
+        setError(data?.error || 'Could not update lead status.');
       }
+    } catch {
+      setError('Network error while updating lead status.');
     }
   };
 
   const handleExportCsv = async () => {
     setExporting(true);
+    setError('');
     try {
       const res = await authFetch(`/api/admin/leads/export?${buildQueryString(false)}`);
-      if (!res.ok) return;
+      if (!res.ok) {
+        const errJson = await safeParseJsonResponse<{ error?: string }>(res);
+        setError(errJson?.error || 'Could not export leads CSV.');
+        return;
+      }
       const csvText = await res.text();
       const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
       const url = URL.createObjectURL(blob);
@@ -113,6 +127,8 @@ export const AdminLeadsPage: React.FC = () => {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+    } catch {
+      setError('Network error while exporting CSV.');
     } finally {
       setExporting(false);
     }

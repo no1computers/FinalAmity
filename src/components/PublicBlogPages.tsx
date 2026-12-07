@@ -24,6 +24,7 @@ import {
   formatBlogDisplayDate,
   getCleanBlogExcerpt,
 } from '../data/blogData';
+import { safeParseJsonResponse } from '../utils/imageUpload';
 import { UNIVERSITY_BRAND } from '../utils/universityConfig';
 import { RichBlogContent } from './RichBlogContent';
 import { BlogLeadFormCard } from './BlogLeadFormCard';
@@ -91,14 +92,16 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
 
         let loadedPosts: BlogPostRecord[] = [];
         if (blogsRes.ok && active) {
-          const data = (await blogsRes.json()) as { ok?: boolean; posts?: BlogPostRecord[] };
-          if (data.ok && Array.isArray(data.posts)) {
+          const data = await safeParseJsonResponse<{ ok?: boolean; posts?: BlogPostRecord[] }>(blogsRes);
+          if (data?.ok && Array.isArray(data.posts)) {
             loadedPosts = data.posts.filter(
               (p) =>
                 (!p.website_id || p.website_id === UNIVERSITY_BRAND.websiteId) &&
                 p.status === 'published'
             );
             setPosts(loadedPosts);
+          } else {
+            setLoadError(true);
           }
         } else if (!blogsRes.ok && active) {
           setLoadError(true);
@@ -113,17 +116,17 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
               const singleRes = await fetch(`/api/blogs/${encodeURIComponent(activeArticleSlug)}`, {
                 cache: 'no-store',
               });
-              const singleData = (await singleRes.json()) as {
+              const singleData = await safeParseJsonResponse<{
                 ok?: boolean;
                 post?: BlogPostRecord;
                 redirectTo?: string;
-              };
+              }>(singleRes);
               if (!active) return;
-              if (singleData.redirectTo) {
+              if (singleData?.redirectTo) {
                 onNavigate(singleData.redirectTo);
                 return;
               }
-              if (singleRes.ok && singleData.ok && singleData.post) {
+              if (singleRes.ok && singleData?.ok && singleData.post) {
                 setFallbackArticle(singleData.post);
                 setLoadError(false);
               }
@@ -134,12 +137,12 @@ export const PublicBlogPages: React.FC<PublicBlogPagesProps> = ({
         }
 
         if (cfgRes.ok && active) {
-          const cfg = (await cfgRes.json()) as {
+          const cfg = await safeParseJsonResponse<{
             ok?: boolean;
             categories?: BlogCategory[];
             settings?: CmsSettings;
-          };
-          if (cfg.ok) {
+          }>(cfgRes);
+          if (cfg?.ok) {
             if (Array.isArray(cfg.categories)) setCategories(cfg.categories);
             if (cfg.settings) setSettings(cfg.settings);
           }

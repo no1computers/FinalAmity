@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { safeParseJsonResponse } from '../../utils/imageUpload';
 
 export interface AdminUser {
   id: string;
@@ -29,6 +30,7 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const refreshTokenRef = useRef<string | null>(null);
   const expiresAtRef = useRef<number>(0);
   const refreshPromiseRef = useRef<Promise<string | null> | null>(null);
+  const lastRefreshAtRef = useRef<number>(0);
 
   const applySession = useCallback(
     (nextToken: string | null, nextUser: AdminUser | null, nextRefresh?: string | null, expiresIn?: number) => {
@@ -72,19 +74,22 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           return null;
         }
 
-        const data = (await res.json()) as {
+        const data = await safeParseJsonResponse<{
           ok?: boolean;
           token?: string;
           refreshToken?: string | null;
           expiresIn?: number;
           user?: AdminUser;
-        };
+        }>(res);
 
-        if (!data.ok || !data.token || !data.user) {
-          applySession(null, null, null);
+        if (!data?.ok || !data.token || !data.user) {
+          if (data && data.ok === false) {
+            applySession(null, null, null);
+          }
           return null;
         }
 
+        lastRefreshAtRef.current = Date.now();
         applySession(
           data.token,
           data.user,
@@ -120,17 +125,18 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           credentials: 'same-origin',
           body: JSON.stringify({ email: email.trim(), password }),
         });
-        const data = (await res.json()) as {
+        const data = await safeParseJsonResponse<{
           ok?: boolean;
           token?: string;
           refreshToken?: string | null;
           expiresIn?: number;
           user?: AdminUser;
           error?: string;
-        };
-        if (!res.ok || !data.token || !data.user) {
-          return { ok: false, error: data.error || 'Authentication failed.' };
+        }>(res);
+        if (!res.ok || !data?.token || !data?.user) {
+          return { ok: false, error: data?.error || 'Authentication failed.' };
         }
+        lastRefreshAtRef.current = Date.now();
         applySession(
           data.token,
           data.user,
@@ -220,11 +226,13 @@ export const AdminAuthProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     }, refreshDelay);
 
     const onVisibility = () => {
+      const now = Date.now();
       if (
         document.visibilityState === 'visible' &&
         tokenRef.current &&
         expiresAtRef.current > 0 &&
-        Date.now() >= expiresAtRef.current - 8 * 60_000
+        now >= expiresAtRef.current - 8 * 60_000 &&
+        now - lastRefreshAtRef.current >= 60_000
       ) {
         void refreshSession();
       }

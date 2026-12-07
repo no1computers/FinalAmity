@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { Plus, Edit3, Trash2, Upload, Loader2, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { BlogAuthor } from '../../data/blogData';
 import { safeParseJsonResponse, uploadCmsImageFile } from '../../utils/imageUpload';
@@ -18,7 +18,7 @@ export const AdminAuthorsPage: React.FC = () => {
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const loadAuthors = async () => {
+  const loadAuthors = useCallback(async () => {
     setLoading(true);
     try {
       const res = await authFetch('/api/admin/authors');
@@ -27,11 +27,11 @@ export const AdminAuthorsPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [authFetch]);
 
   useEffect(() => {
     loadAuthors();
-  }, []);
+  }, [loadAuthors]);
 
   const resetForm = () => {
     setEditingId(null);

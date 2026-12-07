@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Lock, Loader2, ArrowLeft, ShieldCheck, KeyRound, CheckCircle2 } from 'lucide-react';
+import { safeParseJsonResponse } from '../../utils/imageUpload';
 import { UNIVERSITY_BRAND } from '../../utils/universityConfig';
 import { useAdminAuth } from './AdminAuthContext';
 
@@ -76,12 +77,12 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: resetEmail.trim() }),
       });
-      const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+      const data = await safeParseJsonResponse<{ ok?: boolean; message?: string; error?: string }>(res);
       if (!res.ok) {
-        setError(data.error || 'Unable to send password reset email.');
+        setError(data?.error || 'Unable to send password reset email.');
       } else {
         setResetMessage(
-          data.message || 'If that email belongs to an administrator, a reset link has been sent.'
+          data?.message || 'If that email belongs to an administrator, a reset link has been sent.'
         );
       }
     } catch {
@@ -110,9 +111,9 @@ export const AdminLoginPage: React.FC<AdminLoginPageProps> = ({ onNavigate }) =>
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ accessToken: recoveryToken, newPassword }),
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        setError(data.error || 'Could not update password. Recovery link may have expired.');
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data?.ok) {
+        setError(data?.error || 'Could not update password. Recovery link may have expired.');
       } else {
         setRecoveryToken('');
         setNewPassword('');

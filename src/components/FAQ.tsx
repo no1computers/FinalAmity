@@ -3,7 +3,7 @@ import { ChevronDown, CheckCircle2, Loader2 } from 'lucide-react';
 import { formCountries } from '../data/amityLandingData';
 import { WhatsAppIcon } from './WhatsAppIcon';
 import { buildAmityWhatsAppUrl } from '../utils/whatsapp';
-import { submitLead } from '../utils/leadApi';
+import { normalizeIndianPhoneDigits, submitLead } from '../utils/leadApi';
 import { UNIVERSITY_BRAND } from '../utils/universityConfig';
 
 type FaqCategory = 'General' | 'Academics' | 'Admission';
@@ -131,11 +131,18 @@ export const FAQ: React.FC = () => {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const errs: Record<string, string> = {};
+    const cleanPhone =
+      selectedCountryId === '101'
+        ? normalizeIndianPhoneDigits(mobileNo)
+        : mobileNo.replace(/[^0-9]/g, '');
+
     if (!fullName.trim()) errs.fullName = 'Please enter your full name';
-    if (!mobileNo.trim()) {
+    if (!cleanPhone) {
       errs.mobileNo = 'Please enter mobile number';
-    } else if (selectedCountryId === '101' && !/^[6-9]\d{9}$/.test(mobileNo)) {
+    } else if (selectedCountryId === '101' && !/^[6-9]\d{9}$/.test(cleanPhone)) {
       errs.mobileNo = 'Enter valid 10-digit mobile number';
+    } else if (cleanPhone.length < 5 || cleanPhone.length > 15) {
+      errs.mobileNo = 'Enter valid phone number';
     }
     if (!emailAddress.trim() || !/^\S+@\S+\.\S+$/.test(emailAddress)) {
       errs.emailAddress = 'Please enter a valid email';
@@ -152,7 +159,7 @@ export const FAQ: React.FC = () => {
       name: fullName.trim(),
       email: emailAddress.trim(),
       countryCode: activeCountry.code,
-      phone: mobileNo,
+      phone: cleanPhone,
       source: 'faq_expert',
       sourceType: 'website',
       formName: 'FAQ Talk to an Expert Form',
@@ -333,7 +340,14 @@ export const FAQ: React.FC = () => {
                       aria-label="Mobile No."
                       placeholder="Mobile No."
                       value={mobileNo}
-                      onChange={(e) => setMobileNo(e.target.value.replace(/[^0-9]/g, ''))}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        setMobileNo(
+                          selectedCountryId === '101'
+                            ? normalizeIndianPhoneDigits(raw).slice(0, 12)
+                            : raw.replace(/[^0-9]/g, '').slice(0, 15)
+                        );
+                      }}
                       className="w-full bg-[#f3f5f8] border border-gray-200/80 rounded-lg px-4 py-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#13294b]"
                     />
                   </div>

@@ -1,3 +1,5 @@
+import { safeParseJsonResponse } from './imageUpload';
+
 export type LeadSourceKey =
   | 'apply_modal'
   | 'whatsapp_modal'
@@ -38,9 +40,25 @@ export interface SubmitLeadResponse {
 
 const recentSubmissionFingerprints = new Map<string, number>();
 
+export function normalizeIndianPhoneDigits(raw: string): string {
+  const digits = (raw || '').replace(/[^0-9]/g, '');
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return digits.slice(2);
+  }
+  if (digits.length === 11 && digits.startsWith('0')) {
+    return digits.slice(1);
+  }
+  return digits;
+}
+
 export async function submitLead(payload: SubmitLeadInput): Promise<SubmitLeadResponse> {
+  const normalizedPhone =
+    payload.countryCode === '91'
+      ? normalizeIndianPhoneDigits(payload.phone)
+      : (payload.phone || '').replace(/[^0-9]/g, '');
+
   // Prevent accidental double clicks / rapid duplicate submits within 10 seconds
-  const fingerprint = `${payload.phone}|${payload.email.toLowerCase()}|${payload.source}|${
+  const fingerprint = `${normalizedPhone}|${payload.email.toLowerCase()}|${payload.source}|${
     payload.sourceBlogSlug || ''
   }`;
   const lastSubmittedAt = recentSubmissionFingerprints.get(fingerprint);
@@ -53,6 +71,7 @@ export async function submitLead(payload: SubmitLeadInput): Promise<SubmitLeadRe
 
   const enrichedPayload: SubmitLeadInput = {
     ...payload,
+    phone: normalizedPhone,
     sourcePage:
       payload.sourcePage || (typeof window !== 'undefined' ? window.location.pathname : '/'),
     sourceUrl:
@@ -76,12 +95,16 @@ export async function submitLead(payload: SubmitLeadInput): Promise<SubmitLeadRe
       body: JSON.stringify(enrichedPayload),
     });
 
-    const data = (await response.json()) as SubmitLeadResponse;
-    if (!response.ok) {
+    const data = await safeParseJsonResponse<SubmitLeadResponse>(response);
+    if (!response.ok || !data?.ok) {
       return {
         ok: false,
-        errors: data.errors,
-        error: data.error || 'Could not submit your enquiry. Please check the form details.',
+        errors: data?.errors,
+        error:
+          data?.error ||
+          (response.status >= 500
+            ? 'Server is temporarily busy. Please try again in a few seconds or use WhatsApp.'
+            : 'Could not submit your enquiry. Please check the form details.'),
       };
     }
 

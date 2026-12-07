@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Save, CheckCircle2, AlertCircle, ShieldCheck, Copy, Check } from 'lucide-react';
 import { CmsSettings } from '../../data/blogData';
+import { safeParseJsonResponse } from '../../utils/imageUpload';
 import { UNIVERSITY_BRAND } from '../../utils/universityConfig';
 import { useAdminAuth } from './AdminAuthContext';
 
@@ -20,24 +21,39 @@ export const AdminSettingsPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
-  const [diagnostics, setDiagnostics] = useState<{ hasSecretKey: boolean; publicBlogReadOk: boolean } | null>(null);
+  const [diagnostics, setDiagnostics] = useState<{
+    hasSecretKey: boolean;
+    publicBlogReadOk: boolean;
+    leadsReadOk?: boolean;
+  } | null>(null);
   const [sqlText, setSqlText] = useState('');
   const [copiedSql, setCopiedSql] = useState(false);
 
   useEffect(() => {
     Promise.all([authFetch('/api/admin/settings'), authFetch('/api/admin/sql-migration')])
       .then(async ([sRes, sqlRes]) => {
-        const sJson = (await sRes.json()) as {
+        const sJson = await safeParseJsonResponse<{
           ok?: boolean;
           settings?: CmsSettings;
-          diagnostics?: { hasSecretKey: boolean; publicBlogReadOk: boolean };
-        };
-        if (sJson.ok && sJson.settings) setSettings(sJson.settings);
-        if (sJson.ok && sJson.diagnostics) setDiagnostics(sJson.diagnostics);
-        if (sqlRes.ok) {
-          const sqlJson = (await sqlRes.json()) as { sql?: string };
-          if (sqlJson.sql) setSqlText(sqlJson.sql);
+          diagnostics?: {
+            hasSecretKey: boolean;
+            publicBlogReadOk: boolean;
+            leadsReadOk?: boolean;
+          };
+          error?: string;
+        }>(sRes);
+        if (sRes.ok && sJson?.ok && sJson.settings) setSettings(sJson.settings);
+        if (sRes.ok && sJson?.ok && sJson.diagnostics) setDiagnostics(sJson.diagnostics);
+        if (!sRes.ok) {
+          setFeedback({ type: 'err', msg: sJson?.error || 'Could not load settings.' });
         }
+        if (sqlRes.ok) {
+          const sqlJson = await safeParseJsonResponse<{ sql?: string }>(sqlRes);
+          if (sqlJson?.sql) setSqlText(sqlJson.sql);
+        }
+      })
+      .catch(() => {
+        setFeedback({ type: 'err', msg: 'Network error while loading CMS settings.' });
       })
       .finally(() => setLoading(false));
   }, [authFetch]);
@@ -46,18 +62,23 @@ export const AdminSettingsPage: React.FC = () => {
     e.preventDefault();
     setSaving(true);
     setFeedback(null);
-    const res = await authFetch('/api/admin/settings', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(settings),
-    });
-    const data = (await res.json()) as { ok?: boolean; error?: string };
-    setSaving(false);
-    if (!res.ok || !data.ok) {
-      setFeedback({ type: 'err', msg: data.error || 'Could not save settings.' });
-      return;
+    try {
+      const res = await authFetch('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(settings),
+      });
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data?.ok) {
+        setFeedback({ type: 'err', msg: data?.error || 'Could not save settings.' });
+        return;
+      }
+      setFeedback({ type: 'ok', msg: 'Global CMS & CTA settings saved.' });
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while saving settings.' });
+    } finally {
+      setSaving(false);
     }
-    setFeedback({ type: 'ok', msg: 'Global CMS & CTA settings saved.' });
   };
 
   if (loading) {
@@ -66,15 +87,15 @@ export const AdminSettingsPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-4xl">
-      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk) && (
+      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk || diagnostics.leadsReadOk === false) && (
         <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex items-start gap-3 text-xs sm:text-sm text-amber-900">
           <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
           <div className="space-y-1">
             <p className="font-bold">Action Needed for Live Website Sync</p>
             <p className="text-amber-800">
-              {!diagnostics.publicBlogReadOk
-                ? 'Public readers cannot currently read published blogs directly from Supabase due to RLS policies. Copy the SQL script below and run it once in Supabase Dashboard → SQL Editor (and make sure your server SUPABASE_API_KEY env var uses your sb_secret_ key).'
-                : 'Your server env is missing the Supabase Secret Key (sb_secret_...). Running the SQL script below enables safe public reading & lead submission even with the publishable key.'}
+              {!diagnostics.publicBlogReadOk || diagnostics.leadsReadOk === false
+                ? 'Supabase RLS policies are blocking public blog reads or student lead capture on this server. Copy the SQL script below and run it once in Supabase Dashboard → SQL Editor, and set SUPABASE_API_KEY (sb_secret_...) in your Render environment variables.'
+                : 'Your server env is missing the Supabase Secret Key (sb_secret_...). Set SUPABASE_API_KEY (sb_secret_...) on Render and run the SQL script below in Supabase SQL Editor so blogs, images, and leads sync reliably.'}
             </p>
           </div>
         </div>

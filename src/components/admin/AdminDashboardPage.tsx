@@ -12,6 +12,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { AdminLeadRecord, BlogPostRecord, formatBlogDisplayDate } from '../../data/blogData';
+import { safeParseJsonResponse } from '../../utils/imageUpload';
 import { useAdminAuth } from './AdminAuthContext';
 
 interface DashboardStats {
@@ -28,6 +29,7 @@ interface DashboardStats {
 interface DashboardDiagnostics {
   hasSecretKey: boolean;
   publicBlogReadOk: boolean;
+  leadsReadOk?: boolean;
 }
 
 interface AdminDashboardPageProps {
@@ -47,27 +49,27 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
     let active = true;
     setLoading(true);
     authFetch('/api/admin/dashboard')
-      .then((r) => r.json())
-      .then(
-        (data: {
+      .then((r) =>
+        safeParseJsonResponse<{
           ok?: boolean;
           diagnostics?: DashboardDiagnostics;
           stats?: DashboardStats;
           recentBlogs?: BlogPostRecord[];
           recentLeads?: AdminLeadRecord[];
           error?: string;
-        }) => {
-          if (!active) return;
-          if (!data.ok || !data.stats) {
-            setError(data.error || 'Could not load dashboard metrics.');
-            return;
-          }
-          setDiagnostics(data.diagnostics || null);
-          setStats(data.stats);
-          setRecentBlogs(data.recentBlogs || []);
-          setRecentLeads(data.recentLeads || []);
-        }
+        }>(r)
       )
+      .then((data) => {
+        if (!active) return;
+        if (!data || !data.ok || !data.stats) {
+          setError(data?.error || 'Could not load dashboard metrics.');
+          return;
+        }
+        setDiagnostics(data.diagnostics || null);
+        setStats(data.stats);
+        setRecentBlogs(data.recentBlogs || []);
+        setRecentLeads(data.recentLeads || []);
+      })
       .catch(() => {
         if (active) setError('Network error while loading dashboard statistics.');
       })
@@ -117,16 +119,16 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
 
   return (
     <div className="space-y-6">
-      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk) && (
+      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk || diagnostics.leadsReadOk === false) && (
         <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-amber-900">
           <div className="flex items-start gap-2.5">
             <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
             <div>
               <p className="font-bold">Supabase Public Access Setup Needed</p>
               <p className="text-amber-800 mt-0.5">
-                {!diagnostics.publicBlogReadOk
-                  ? 'Supabase RLS is currently blocking public reads for published blogs. Set SUPABASE_API_KEY (sb_secret_...) on your server or run the SQL migration script in Settings.'
-                  : 'Server is running without a Supabase Secret Key (sb_secret_...). Run the SQL migration script in Settings so public visitors can always see newly published blogs.'}
+                {!diagnostics.publicBlogReadOk || diagnostics.leadsReadOk === false
+                  ? 'Supabase RLS is currently blocking server reads/writes (published blogs or student leads). Set SUPABASE_API_KEY (sb_secret_...) on your server or run the SQL migration script in Settings.'
+                  : 'Server is running without a Supabase Secret Key (sb_secret_...). Set SUPABASE_API_KEY (sb_secret_...) on your server and run the SQL migration script in Settings so blogs, images, and leads sync reliably.'}
               </p>
             </div>
           </div>

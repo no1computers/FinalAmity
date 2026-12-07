@@ -213,9 +213,7 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
       return <React.Fragment key={key}>{children}</React.Fragment>;
     }
 
-    const alignStyle = (el.getAttribute('style') || '').match(
-      /text-align\s*:\s*(left|center|right|justify)/i
-    )?.[1] as React.CSSProperties['textAlign'] | undefined;
+    const inlineTextStyle = extractInlineTextStyle(el.getAttribute('style'));
 
     switch (tag) {
       case 'BR':
@@ -230,7 +228,7 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
           <h2
             id={headingId}
             key={key}
-            style={alignStyle ? { textAlign: alignStyle } : undefined}
+            style={inlineTextStyle}
             className="text-xl sm:text-2xl font-bold text-[#13294b] pt-4 pb-1 scroll-mt-24"
           >
             {children}
@@ -244,7 +242,7 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
           <h3
             id={headingId}
             key={key}
-            style={alignStyle ? { textAlign: alignStyle } : undefined}
+            style={inlineTextStyle}
             className="text-lg sm:text-xl font-semibold text-[#13294b] pt-3 scroll-mt-24"
           >
             {children}
@@ -258,7 +256,7 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
           <h4
             id={headingId}
             key={key}
-            style={alignStyle ? { textAlign: alignStyle } : undefined}
+            style={inlineTextStyle}
             className="text-base font-semibold text-[#13294b] pt-2 scroll-mt-24"
           >
             {children}
@@ -278,26 +276,49 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
           </ol>
         );
       case 'LI':
-        return <li key={key}>{children}</li>;
+        return (
+          <li key={key} style={inlineTextStyle}>
+            {children}
+          </li>
+        );
       case 'STRONG':
       case 'B':
         return (
-          <strong key={key} className="font-semibold text-slate-900">
+          <strong
+            key={key}
+            style={inlineTextStyle}
+            className={`font-semibold ${inlineTextStyle?.color ? '' : 'text-slate-900'}`}
+          >
             {children}
           </strong>
         );
       case 'EM':
       case 'I':
-        return <em key={key}>{children}</em>;
+        return (
+          <em key={key} style={inlineTextStyle}>
+            {children}
+          </em>
+        );
       case 'U':
-        return <u key={key}>{children}</u>;
+        return (
+          <u key={key} style={inlineTextStyle}>
+            {children}
+          </u>
+        );
       case 'S':
       case 'STRIKE':
-        return <s key={key}>{children}</s>;
-      case 'SPAN': {
-        const inlineStyle = extractInlineTextStyle(el.getAttribute('style'));
         return (
-          <span key={key} style={inlineStyle} className={inlineStyle?.backgroundColor ? 'px-0.5 rounded-xs' : undefined}>
+          <s key={key} style={inlineTextStyle}>
+            {children}
+          </s>
+        );
+      case 'SPAN': {
+        return (
+          <span
+            key={key}
+            style={inlineTextStyle}
+            className={inlineTextStyle?.backgroundColor ? 'px-0.5 rounded-xs' : undefined}
+          >
             {children}
           </span>
         );
@@ -305,7 +326,7 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
       case 'FONT': {
         const fontColor = extractSafeColor(el.getAttribute('color'));
         return (
-          <span key={key} style={fontColor ? { color: fontColor } : undefined}>
+          <span key={key} style={fontColor ? { color: fontColor } : inlineTextStyle}>
             {children}
           </span>
         );
@@ -314,6 +335,7 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
         return (
           <blockquote
             key={key}
+            style={inlineTextStyle}
             className="border border-slate-200 bg-slate-50 px-5 py-3.5 italic text-slate-700 rounded-lg my-3"
           >
             {children}
@@ -366,7 +388,8 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
             href={safeHref}
             target={isExternal ? '_blank' : undefined}
             rel={isExternal ? 'noopener noreferrer' : undefined}
-            className="text-[#1a315b] font-semibold underline hover:text-amber-600"
+            style={inlineTextStyle}
+            className={`${inlineTextStyle?.color ? '' : 'text-[#1a315b]'} font-semibold underline hover:text-amber-600`}
           >
             {children}
           </a>
@@ -390,7 +413,7 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
         return (
           <p
             key={key}
-            style={alignStyle ? { textAlign: alignStyle } : undefined}
+            style={inlineTextStyle}
             className="text-sm sm:text-base text-slate-700 leading-relaxed"
           >
             {children}
@@ -399,7 +422,7 @@ export const RichBlogContent: React.FC<RichBlogContentProps> = ({
       }
       default:
         return (
-          <div key={key} style={alignStyle ? { textAlign: alignStyle } : undefined} className="space-y-2">
+          <div key={key} style={inlineTextStyle} className="space-y-2">
             {children}
           </div>
         );

@@ -543,10 +543,12 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     return window.getSelection();
   };
 
-  const runExec = (cmd: string, arg?: string) => {
-    setActiveMenu(null);
-    setTextColorMenuOpen(false);
-    setHighlightMenuOpen(false);
+  const runExec = (cmd: string, arg?: string, options?: { keepMenuOpen?: boolean }) => {
+    if (!options?.keepMenuOpen) {
+      setActiveMenu(null);
+      setTextColorMenuOpen(false);
+      setHighlightMenuOpen(false);
+    }
     if (sourceMode) return;
     const container = editorRef.current;
     if (!container) return;
@@ -893,11 +895,21 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
     const container = editorRef.current;
     if (linkHasSelection && container) {
       const sel = restoreSavedSelection();
-      const range =
+      const selRange =
         sel && sel.rangeCount > 0 && container.contains(sel.getRangeAt(0).commonAncestorContainer)
           ? sel.getRangeAt(0)
           : null;
-      if (range && !range.collapsed) {
+      const savedFallback =
+        savedRangeRef.current &&
+        !savedRangeRef.current.collapsed &&
+        container.contains(savedRangeRef.current.commonAncestorContainer)
+          ? savedRangeRef.current
+          : null;
+      const activeRange =
+        selRange && !selRange.collapsed ? selRange : savedFallback;
+      if (activeRange && sel) {
+        sel.removeAllRanges();
+        sel.addRange(activeRange);
         document.execCommand('createLink', false, normalizedUrl);
         captureEditorSelection();
         emitChange();
@@ -910,7 +922,9 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
       }
     }
 
-    const text = escapeHtmlSafe(linkTextInput.trim() || normalizedUrl);
+    const fallbackText =
+      (linkHasSelection ? linkSelectedPreview : '') || linkTextInput.trim() || normalizedUrl;
+    const text = escapeHtmlSafe(fallbackText);
     insertHtmlAtCursor(`<a href="${escapeHtmlSafe(normalizedUrl)}">${text}</a>`);
     setLinkPromptOpen(false);
     setLinkHasSelection(false);
@@ -1218,7 +1232,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
                     onChange={(e) => {
                       const chosen = e.target.value;
                       setActiveTextColor(chosen);
-                      runExec('foreColor', chosen);
+                      runExec('foreColor', chosen, { keepMenuOpen: true });
                     }}
                     className="w-5 h-5 border-0 p-0 bg-transparent cursor-pointer"
                   />

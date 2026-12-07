@@ -592,23 +592,42 @@ function resolveOrigin(req: Request): string {
   return host ? `${proto}://${host}` : '';
 }
 
+function normalizeHostComparable(host: string): string {
+  const clean = host.trim().toLowerCase().replace(/:(80|443)$/, '');
+  if (!clean) return '';
+  return clean.replace(/^www\./, '');
+}
+
 function checkSameOrigin(req: Request, res: Response, next: NextFunction) {
   const origin = req.get('origin');
   if (!origin) return next();
 
   try {
     const originHost = new URL(origin).host.toLowerCase();
+    const originBase = normalizeHostComparable(originHost);
+
+    const allowedHosts = new Set<string>();
     const reqHost = (
       req.get('x-forwarded-host')?.split(',')[0].trim() ||
       req.get('host') ||
       ''
     ).toLowerCase();
-    const appUrlHost = process.env.APP_URL
-      ? new URL(process.env.APP_URL).host.toLowerCase()
-      : '';
+    if (reqHost) allowedHosts.add(reqHost);
 
-    if (originHost === reqHost || (appUrlHost && originHost === appUrlHost)) {
-      return next();
+    for (const candidateUrl of [process.env.APP_URL, process.env.RENDER_EXTERNAL_URL]) {
+      const trimmed = candidateUrl?.trim();
+      if (!trimmed) continue;
+      try {
+        allowedHosts.add(new URL(trimmed).host.toLowerCase());
+      } catch {
+        // Ignore malformed env URL
+      }
+    }
+
+    for (const allowed of allowedHosts) {
+      if (originHost === allowed || (originBase && originBase === normalizeHostComparable(allowed))) {
+        return next();
+      }
     }
   } catch {
     // Reject malformed Origin
@@ -1576,9 +1595,14 @@ function validateAndSanitizeLead(body: unknown): {
       : '91';
   const countryCode = rawCountryCode || '91';
 
-  const phone =
+  let phone =
     typeof body.phone === 'string' ? body.phone.replace(/[^0-9]/g, '').slice(0, 15) : '';
   if (countryCode === '91') {
+    if (phone.length === 12 && phone.startsWith('91')) {
+      phone = phone.slice(2);
+    } else if (phone.length === 11 && phone.startsWith('0')) {
+      phone = phone.slice(1);
+    }
     if (!/^[6-9]\d{9}$/.test(phone)) {
       errors.phone = 'Enter a valid 10-digit mobile number';
     }
@@ -2173,6 +2197,7 @@ async function startServer() {
   const apiLimiter = createRateLimiter(120, 60 * 1000);
   const leadLimiter = createRateLimiter(20, 15 * 60 * 1000);
   const authLimiter = createRateLimiter(15, 15 * 60 * 1000);
+  const refreshLimiter = createRateLimiter(60, 15 * 60 * 1000);
 
   // Fast non-rate-limited health probe for Render & daily monitoring
   app.get('/api/health', async (req: Request, res: Response) => {
@@ -2449,7 +2474,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/blog-admin/refresh', checkSameOrigin, authLimiter, async (req: Request, res: Response) => {
+  app.post('/api/blog-admin/refresh', checkSameOrigin, refreshLimiter, async (req: Request, res: Response) => {
     const bodyToken =
       isPlainObject(req.body) && typeof req.body.refreshToken === 'string'
         ? req.body.refreshToken.trim()
@@ -3344,7 +3369,7 @@ async function startServer() {
   );
 
   // Admin Media Library CRUD
-  app.get('/api/admin/media', requireBlogAdmin, async (_req: AuthedRequest, res: Response) => {
+  app.get('/api/admin/media', requireBlogAdmin, async (req: AuthedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const cfg = getSupabaseConfig();
     const store = await readCmsStore();
@@ -3387,13 +3412,17 @@ async function startServer() {
       // Ignore local directory scan failures
     }
 
-    if (cfg.storageUrl && cfg.secretKey) {
+    const useSecretKey = hasTrueSecretKey(cfg);
+    const listApiKey = useSecretKey ? cfg.secretKey : cfg.publishableKey || cfg.secretKey;
+    const listBearer = useSecretKey ? cfg.secretKey : req.blogAdmin?.accessToken || '';
+
+    if (cfg.storageUrl && listApiKey && listBearer) {
       try {
         const listRes = await fetchWithTimeout(`${cfg.storageUrl}/object/list/${BLOG_STORAGE_BUCKET}`, {
           method: 'POST',
           headers: {
-            apikey: cfg.secretKey,
-            Authorization: `Bearer ${cfg.secretKey}`,
+            apikey: listApiKey,
+            Authorization: `Bearer ${listBearer}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ prefix: WEBSITE_ID, limit: 100, offset: 0 }),
@@ -3485,17 +3514,22 @@ async function startServer() {
     if (removed.storage_path.startsWith('local/')) {
       const safeName = path.basename(removed.storage_path.slice('local/'.length));
       await fs.promises.unlink(path.join(LOCAL_BLOG_UPLOADS_DIR, safeName)).catch(() => undefined);
-    } else if (cfg.storageUrl && hasTrueSecretKey(cfg) && removed.storage_path.startsWith(`${WEBSITE_ID}/`)) {
-      await fetchWithTimeout(
-        `${cfg.storageUrl}/object/${BLOG_STORAGE_BUCKET}/${removed.storage_path}`,
-        {
-          method: 'DELETE',
-          headers: {
-            apikey: cfg.secretKey,
-            Authorization: `Bearer ${cfg.secretKey}`,
-          },
-        }
-      ).catch(() => undefined);
+    } else if (cfg.storageUrl && removed.storage_path.startsWith(`${WEBSITE_ID}/`)) {
+      const useSecret = hasTrueSecretKey(cfg);
+      const delKey = useSecret ? cfg.secretKey : cfg.publishableKey || cfg.secretKey;
+      const delBearer = useSecret ? cfg.secretKey : req.blogAdmin?.accessToken || '';
+      if (delKey && delBearer) {
+        await fetchWithTimeout(
+          `${cfg.storageUrl}/object/${BLOG_STORAGE_BUCKET}/${removed.storage_path}`,
+          {
+            method: 'DELETE',
+            headers: {
+              apikey: delKey,
+              Authorization: `Bearer ${delBearer}`,
+            },
+          }
+        ).catch(() => undefined);
+      }
     }
     res.json({ ok: true });
   });
@@ -3782,12 +3816,19 @@ async function startServer() {
         : [];
 
       const rawLeads = leadsRes.ok ? ((await leadsRes.json()) as RawSupabaseLeadRow[]) : [];
+      if (!leadsRes.ok) {
+        console.warn(`Admin dashboard leads read returned HTTP ${leadsRes.status}`);
+      }
       const parsedLeads = Array.isArray(rawLeads) ? rawLeads.map(parseLeadAttribution) : [];
       const publishedCount = enrichedBlogs.filter((b) => b.status === 'published').length;
       if (blogsRes.ok) {
         syncPublishedPostsMirror(enrichedBlogs, { replaceAll: true });
       }
-      const diagnostics = await getAdminDatabaseDiagnostics(publishedCount);
+      const baseDiagnostics = await getAdminDatabaseDiagnostics(publishedCount);
+      const diagnostics = {
+        ...baseDiagnostics,
+        leadsReadOk: leadsRes.ok,
+      };
 
       res.json({
         ok: true,
@@ -4505,7 +4546,7 @@ async function startServer() {
       const existingCols = await getTableColumns(tableName);
 
       const formattedPhone = `+${lead.countryCode} ${lead.phone}`;
-      const rowPayload: Record<string, unknown> = {
+      const corePayload: Record<string, unknown> = {
         name: lead.name,
         email: lead.email,
         phone: formattedPhone,
@@ -4514,6 +4555,11 @@ async function startServer() {
         course: courseDisplay,
         message: messageParts.join(' | '),
       };
+      if (!hasTrueSecretKey(cfg)) {
+        corePayload.crm_status = 'pending';
+      }
+
+      const rowPayload: Record<string, unknown> = { ...corePayload };
 
       // Populate dedicated tracking columns cleanly whenever present in Supabase public.leads
       if (existingCols.has('student_name')) rowPayload.student_name = lead.name;
@@ -4535,7 +4581,7 @@ async function startServer() {
       const timeout = setTimeout(() => controller.abort(), 8000);
 
       try {
-        const sbResponse = await fetch(endpoint, {
+        let sbResponse = await fetch(endpoint, {
           method: 'POST',
           headers: {
             ...buildSupabaseHeaders(supabaseKey),
@@ -4545,13 +4591,31 @@ async function startServer() {
           signal: controller.signal,
         });
 
+        // Retry once with core schema columns if PostgREST rejects a stale optional column
+        if (sbResponse.status === 400 && Object.keys(rowPayload).length > Object.keys(corePayload).length) {
+          if (tableName === 'leads') cachedLeadsColumns = null;
+          sbResponse = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+              ...buildSupabaseHeaders(supabaseKey),
+              Prefer: 'return=minimal',
+            },
+            body: JSON.stringify(corePayload),
+            signal: controller.signal,
+          });
+        }
+
         clearTimeout(timeout);
 
         if (!sbResponse.ok) {
-          console.error(`Supabase lead insert failed with status ${sbResponse.status}`);
+          const errDetail = (await sbResponse.text().catch(() => '')).slice(0, 240);
+          console.error(`Supabase lead insert failed (${sbResponse.status}): ${errDetail}`);
+          const isRlsDenied = sbResponse.status === 401 || sbResponse.status === 403;
           return res.status(502).json({
             ok: false,
-            error: 'Could not save your enquiry right now. Please try again or contact via WhatsApp.',
+            error: isRlsDenied
+              ? 'Could not save your enquiry right now due to database permission settings. Please contact us via WhatsApp.'
+              : 'Could not save your enquiry right now. Please try again or contact via WhatsApp.',
           });
         }
 

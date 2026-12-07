@@ -4,7 +4,7 @@ import { formCountries, indianStates } from '../data/amityLandingData';
 import { UNIVERSITY_BRAND } from '../utils/universityConfig';
 import { WhatsAppIcon } from './WhatsAppIcon';
 import { buildAmityWhatsAppUrl } from '../utils/whatsapp';
-import { LeadSourceKey, LeadSourceType, submitLead } from '../utils/leadApi';
+import { LeadSourceKey, LeadSourceType, normalizeIndianPhoneDigits, submitLead } from '../utils/leadApi';
 
 export function matchCourseLabel(input?: string): string {
   if (!input) return '';
@@ -98,13 +98,17 @@ export const GlobalAdmissionForm: React.FC<GlobalAdmissionFormProps> = ({
 
   const validate = () => {
     const errs: Record<string, string> = {};
+    const cleanPhone =
+      selectedCountryId === '101'
+        ? normalizeIndianPhoneDigits(phone)
+        : phone.replace(/[^0-9]/g, '');
     if (!name.trim() || name.trim().length < 2) errs.name = 'Name is required';
     if (!email.trim() || !/^\S+@\S+\.\S+$/.test(email)) errs.email = 'Invalid email';
-    if (!phone.trim()) {
+    if (!cleanPhone) {
       errs.phone = 'Number is required';
-    } else if (selectedCountryId === '101' && !/^[6-9]\d{9}$/.test(phone)) {
+    } else if (selectedCountryId === '101' && !/^[6-9]\d{9}$/.test(cleanPhone)) {
       errs.phone = 'Enter valid 10-digit mobile number';
-    } else if (phone.length < 5 || phone.length > 15) {
+    } else if (cleanPhone.length < 5 || cleanPhone.length > 15) {
       errs.phone = 'Invalid number';
     }
     if (!stateValue) errs.state = 'State is required';
@@ -116,12 +120,16 @@ export const GlobalAdmissionForm: React.FC<GlobalAdmissionFormProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validate()) return;
+    const cleanPhone =
+      selectedCountryId === '101'
+        ? normalizeIndianPhoneDigits(phone)
+        : phone.replace(/[^0-9]/g, '');
     setIsSubmitting(true);
     const res = await submitLead({
       name: name.trim(),
       email: email.trim(),
       countryCode: activeCountry.code,
-      phone,
+      phone: cleanPhone,
       state: stateValue,
       course: courseValue,
       source,
@@ -294,7 +302,14 @@ export const GlobalAdmissionForm: React.FC<GlobalAdmissionFormProps> = ({
                 inputMode="numeric"
                 placeholder="9876543210"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value.replace(/[^0-9]/g, ''))}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setPhone(
+                    selectedCountryId === '101'
+                      ? normalizeIndianPhoneDigits(raw).slice(0, 12)
+                      : raw.replace(/[^0-9]/g, '').slice(0, 15)
+                  );
+                }}
                 className="w-full bg-white border border-l-0 border-gray-300 rounded-r-md px-2.5 py-1.5 text-sm focus:outline-none focus:border-[#1a315b]"
               />
             </div>

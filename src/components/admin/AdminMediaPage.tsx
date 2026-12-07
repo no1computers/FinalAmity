@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useCallback } from 'react';
 import {
   Upload,
   Search,
@@ -55,7 +55,7 @@ export const AdminMediaPage: React.FC<AdminMediaPageProps> = ({
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const loadMedia = async () => {
+  const loadMedia = useCallback(async () => {
     setLoading(true);
     try {
       const res = await authFetch('/api/admin/media');
@@ -70,11 +70,11 @@ export const AdminMediaPage: React.FC<AdminMediaPageProps> = ({
     } finally {
       setLoading(false);
     }
-  };
+  }, [authFetch]);
 
   useEffect(() => {
     loadMedia();
-  }, []);
+  }, [loadMedia]);
 
   const uploadFile = async (file: File) => {
     setFeedback(null);

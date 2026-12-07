@@ -59,7 +59,7 @@ CREATE POLICY "Public constrained lead insert"
     length(trim(COALESCE(name, ''))) >= 2
     AND length(trim(COALESCE(phone, ''))) >= 5
     AND length(trim(COALESCE(website_source, ''))) >= 2
-    AND COALESCE(crm_status, 'pending') = 'pending'
+    AND lower(COALESCE(crm_status, 'pending')) IN ('pending', 'new')
   );
 
 -- Only authenticated blog_admins / master_admin can read or update leads if querying directly
@@ -194,7 +194,18 @@ DROP POLICY IF EXISTS "Public read active websites" ON public.websites;
 CREATE POLICY "Public read active websites" ON public.websites FOR SELECT TO anon, authenticated
   USING (is_active = true);
 
--- Ensure blog-images Storage bucket permits public reads and authenticated admin uploads
+-- Ensure blog-images Storage bucket exists & permits public reads and authenticated admin uploads
+INSERT INTO storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+VALUES (
+  'blog-images',
+  'blog-images',
+  true,
+  5242880,
+  ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/gif']
+)
+ON CONFLICT (id) DO UPDATE SET
+  public = true;
+
 DROP POLICY IF EXISTS "Public read blog-images" ON storage.objects;
 CREATE POLICY "Public read blog-images" ON storage.objects FOR SELECT TO anon, authenticated
   USING (bucket_id = 'blog-images');
@@ -202,6 +213,13 @@ CREATE POLICY "Public read blog-images" ON storage.objects FOR SELECT TO anon, a
 DROP POLICY IF EXISTS "Admin upload blog-images" ON storage.objects;
 CREATE POLICY "Admin upload blog-images" ON storage.objects FOR INSERT TO authenticated
   WITH CHECK (
+    bucket_id = 'blog-images'
+    AND EXISTS (SELECT 1 FROM public.blog_admins ba WHERE ba.user_id = auth.uid())
+  );
+
+DROP POLICY IF EXISTS "Admin update blog-images" ON storage.objects;
+CREATE POLICY "Admin update blog-images" ON storage.objects FOR UPDATE TO authenticated
+  USING (
     bucket_id = 'blog-images'
     AND EXISTS (SELECT 1 FROM public.blog_admins ba WHERE ba.user_id = auth.uid())
   );

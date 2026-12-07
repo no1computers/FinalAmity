@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import {
   Search,
   Edit3,
@@ -39,7 +39,7 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
   } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const [blogsRes, catRes] = await Promise.all([
@@ -65,11 +65,11 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
     } finally {
       setLoading(false);
     }
-  };
+  }, [authFetch]);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
   const filtered = useMemo(() => {
     return posts.filter((p) => {
@@ -89,75 +89,93 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
 
   const handleQuickStatus = async (post: BlogPostRecord, nextStatus: 'published' | 'draft') => {
     setFeedback(null);
-    const res = await authFetch(`/api/blogs/${encodeURIComponent(post.id)}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: post.title,
-        slug: post.slug,
-        excerpt: post.excerpt,
-        content: post.content,
-        featured_image_url: post.featured_image_url,
-        meta_title: post.meta_title,
-        meta_description: post.meta_description,
-        focus_keyword: post.focus_keyword,
-        canonical_url: post.canonical_url,
-        status: nextStatus,
-        category_id: post.category_id,
-        author_id: post.author_id,
-        tags: post.tags,
-        faqs: post.faqs,
-        featured_image_alt: post.featured_image_alt,
-        featured_image_title: post.featured_image_title,
-        primary_keyword: post.primary_keyword,
-        robots: post.robots,
-        og_title: post.og_title,
-        og_description: post.og_description,
-        og_image: post.og_image,
-        cta_enabled: post.cta_enabled,
-        cta_title: post.cta_title,
-        cta_button_text: post.cta_button_text,
-        cta_course: post.cta_course,
-      }),
-    });
-    if (res.ok) {
-      setFeedback({
-        type: 'ok',
-        msg:
-          nextStatus === 'published'
-            ? `"${post.title}" published live.`
-            : `"${post.title}" moved to Draft.`,
+    try {
+      const res = await authFetch(`/api/blogs/${encodeURIComponent(post.id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: post.title,
+          slug: post.slug,
+          excerpt: post.excerpt,
+          content: post.content,
+          featured_image_url: post.featured_image_url,
+          meta_title: post.meta_title,
+          meta_description: post.meta_description,
+          focus_keyword: post.focus_keyword,
+          canonical_url: post.canonical_url,
+          status: nextStatus,
+          category_id: post.category_id,
+          author_id: post.author_id,
+          tags: post.tags,
+          faqs: post.faqs,
+          featured_image_alt: post.featured_image_alt,
+          featured_image_title: post.featured_image_title,
+          primary_keyword: post.primary_keyword,
+          robots: post.robots,
+          og_title: post.og_title,
+          og_description: post.og_description,
+          og_image: post.og_image,
+          cta_enabled: post.cta_enabled,
+          cta_title: post.cta_title,
+          cta_button_text: post.cta_button_text,
+          cta_course: post.cta_course,
+        }),
       });
-      loadData();
-    } else {
-      setFeedback({ type: 'err', msg: 'Could not update post status.' });
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string; errors?: string[] }>(res);
+      if (res.ok && data?.ok !== false) {
+        setFeedback({
+          type: 'ok',
+          msg:
+            nextStatus === 'published'
+              ? `"${post.title}" published live.`
+              : `"${post.title}" moved to Draft.`,
+        });
+        loadData();
+      } else {
+        setFeedback({
+          type: 'err',
+          msg: data?.errors?.[0] || data?.error || 'Could not update post status.',
+        });
+      }
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while updating post status.' });
     }
   };
 
   const handleDuplicate = async (post: BlogPostRecord) => {
     setFeedback(null);
-    const res = await authFetch(`/api/blogs/${encodeURIComponent(post.id)}/duplicate`, {
-      method: 'POST',
-    });
-    if (res.ok) {
-      setFeedback({ type: 'ok', msg: `Duplicated "${post.title}" as Draft.` });
-      loadData();
-    } else {
-      setFeedback({ type: 'err', msg: 'Could not duplicate blog post.' });
+    try {
+      const res = await authFetch(`/api/blogs/${encodeURIComponent(post.id)}/duplicate`, {
+        method: 'POST',
+      });
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (res.ok && data?.ok !== false) {
+        setFeedback({ type: 'ok', msg: `Duplicated "${post.title}" as Draft.` });
+        loadData();
+      } else {
+        setFeedback({ type: 'err', msg: data?.error || 'Could not duplicate blog post.' });
+      }
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while duplicating blog post.' });
     }
   };
 
   const handleDelete = async (id: string) => {
     setFeedback(null);
-    const res = await authFetch(`/api/blogs/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-    if (res.ok) {
-      setDeleteId(null);
-      setFeedback({ type: 'ok', msg: 'Blog post deleted permanently from Supabase.' });
-      loadData();
-    } else {
-      setFeedback({ type: 'err', msg: 'Failed to delete blog post.' });
+    try {
+      const res = await authFetch(`/api/blogs/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      });
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (res.ok && data?.ok !== false) {
+        setDeleteId(null);
+        setFeedback({ type: 'ok', msg: 'Blog post deleted permanently from Supabase.' });
+        loadData();
+      } else {
+        setFeedback({ type: 'err', msg: data?.error || 'Failed to delete blog post.' });
+      }
+    } catch {
+      setFeedback({ type: 'err', msg: 'Network error while deleting blog post.' });
     }
   };
 

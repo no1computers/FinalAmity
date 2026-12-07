@@ -10,6 +10,7 @@ import {
   MailCheck,
   Clock,
 } from 'lucide-react';
+import { safeParseJsonResponse } from '../../utils/imageUpload';
 import { useAdminAuth } from './AdminAuthContext';
 
 interface ManagedAdminUser {
@@ -56,23 +57,23 @@ export const AdminUsersPage: React.FC = () => {
         authFetch('/api/blog-admin/users'),
         authFetch('/api/blog-admin/pending-approvals'),
       ]);
-      const data = (await usersRes.json()) as {
+      const data = await safeParseJsonResponse<{
         ok?: boolean;
         users?: ManagedAdminUser[];
         error?: string;
-      };
-      if (usersRes.ok && data.ok && Array.isArray(data.users)) {
+      }>(usersRes);
+      if (usersRes.ok && data?.ok && Array.isArray(data.users)) {
         setUsers(data.users);
       } else {
-        setFeedback({ type: 'err', msg: data.error || 'Could not load authorized users.' });
+        setFeedback({ type: 'err', msg: data?.error || 'Could not load authorized users.' });
       }
 
       if (pendingRes.ok) {
-        const pendingData = (await pendingRes.json()) as {
+        const pendingData = await safeParseJsonResponse<{
           ok?: boolean;
           approvals?: PendingApprovalItem[];
-        };
-        if (pendingData.ok && Array.isArray(pendingData.approvals)) {
+        }>(pendingRes);
+        if (pendingData?.ok && Array.isArray(pendingData.approvals)) {
           setPendingApprovals(pendingData.approvals);
         }
       }
@@ -110,15 +111,15 @@ export const AdminUsersPage: React.FC = () => {
           requireEmailApproval,
         }),
       });
-      const data = (await res.json()) as {
+      const data = await safeParseJsonResponse<{
         ok?: boolean;
         pending?: boolean;
         emailSent?: boolean;
         masterEmail?: string;
         error?: string;
-      };
-      if (!res.ok || !data.ok) {
-        setFeedback({ type: 'err', msg: data.error || 'Could not create user.' });
+      }>(res);
+      if (!res.ok || !data?.ok) {
+        setFeedback({ type: 'err', msg: data?.error || 'Could not create user.' });
       } else if (data.pending) {
         setFeedback({
           type: 'ok',
@@ -156,9 +157,9 @@ export const AdminUsersPage: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ decision }),
       });
-      const data = (await res.json()) as { ok?: boolean; status?: string; error?: string };
-      if (!res.ok || !data.ok) {
-        setFeedback({ type: 'err', msg: data.error || 'Could not process approval.' });
+      const data = await safeParseJsonResponse<{ ok?: boolean; status?: string; error?: string }>(res);
+      if (!res.ok || !data?.ok) {
+        setFeedback({ type: 'err', msg: data?.error || 'Could not process approval.' });
       } else {
         setFeedback({
           type: 'ok',
@@ -183,9 +184,9 @@ export const AdminUsersPage: React.FC = () => {
       const res = await authFetch(`/api/blog-admin/users/${encodeURIComponent(userId)}`, {
         method: 'DELETE',
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        setFeedback({ type: 'err', msg: data.error || 'Could not revoke user access.' });
+      const data = await safeParseJsonResponse<{ ok?: boolean; error?: string }>(res);
+      if (!res.ok || !data?.ok) {
+        setFeedback({ type: 'err', msg: data?.error || 'Could not revoke user access.' });
       } else {
         setFeedback({ type: 'ok', msg: 'Admin access revoked successfully.' });
         setConfirmRemoveId(null);

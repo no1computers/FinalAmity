@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { Plus, Edit3, Trash2, CheckCircle2, AlertCircle, X } from 'lucide-react';
 import { BlogCategory } from '../../data/blogData';
 import { safeParseJsonResponse } from '../../utils/imageUpload';
@@ -17,7 +17,7 @@ export const AdminCategoriesPage: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
-  const loadCategories = async () => {
+  const loadCategories = useCallback(async () => {
     setLoading(true);
     try {
       const res = await authFetch('/api/admin/categories');
@@ -26,11 +26,11 @@ export const AdminCategoriesPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, [authFetch]);
 
   useEffect(() => {
     loadCategories();
-  }, []);
+  }, [loadCategories]);
 
   const resetForm = () => {
     setEditingId(null);
