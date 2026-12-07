@@ -24,6 +24,7 @@ export const AdminSettingsPage: React.FC = () => {
   const [diagnostics, setDiagnostics] = useState<{
     hasSecretKey: boolean;
     publicBlogReadOk: boolean;
+    publicStorageReadOk?: boolean;
     leadsReadOk?: boolean;
   } | null>(null);
   const [sqlText, setSqlText] = useState('');
@@ -38,6 +39,7 @@ export const AdminSettingsPage: React.FC = () => {
           diagnostics?: {
             hasSecretKey: boolean;
             publicBlogReadOk: boolean;
+            publicStorageReadOk?: boolean;
             leadsReadOk?: boolean;
           };
           error?: string;
@@ -87,19 +89,20 @@ export const AdminSettingsPage: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-4xl">
-      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk || diagnostics.leadsReadOk === false) && (
-        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex items-start gap-3 text-xs sm:text-sm text-amber-900">
-          <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-bold">Action Needed for Live Website Sync</p>
-            <p className="text-amber-800">
-              {!diagnostics.publicBlogReadOk || diagnostics.leadsReadOk === false
-                ? 'Supabase RLS policies are blocking public blog reads or student lead capture on this server. Copy the SQL script below and run it once in Supabase Dashboard → SQL Editor, and set SUPABASE_API_KEY (sb_secret_...) in your Render environment variables.'
-                : 'Your server env is missing the Supabase Secret Key (sb_secret_...). Set SUPABASE_API_KEY (sb_secret_...) on Render and run the SQL script below in Supabase SQL Editor so blogs, images, and leads sync reliably.'}
-            </p>
+      {diagnostics &&
+        (!diagnostics.publicBlogReadOk ||
+          diagnostics.leadsReadOk === false ||
+          diagnostics.publicStorageReadOk === false) && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex items-start gap-3 text-xs sm:text-sm text-amber-900">
+            <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold">Action Needed for Live Website Sync</p>
+              <p className="text-amber-800">
+                Supabase RLS policies are blocking public blog reads, storage images, or student lead capture on this server. Copy the SQL script below and run it once in Supabase Dashboard → SQL Editor, or set <code>SUPABASE_API_KEY</code> (<code>sb_secret_...</code>) in your server environment variables.
+              </p>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {/* University Identity & Global CTA Form */}
       <form

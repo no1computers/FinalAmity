@@ -71,6 +71,22 @@ interface BlogPostRow {
   published_at: string | null;
   created_at: string;
   updated_at: string;
+  category_id?: string | null;
+  author_id?: string | null;
+  tags?: string[] | null;
+  faqs?: Array<{ question: string; answer: string }> | null;
+  featured_image_alt?: string | null;
+  featured_image_title?: string | null;
+  primary_keyword?: string | null;
+  robots?: string | null;
+  og_title?: string | null;
+  og_description?: string | null;
+  og_image?: string | null;
+  scheduled_at?: string | null;
+  cta_enabled?: boolean | null;
+  cta_title?: string | null;
+  cta_button_text?: string | null;
+  cta_course?: string | null;
 }
 
 interface CmsCategory {
@@ -287,7 +303,11 @@ async function fetchWithTimeout(
 
 function getPendingApprovalAesKey(): Buffer {
   const secretSource =
-    process.env.ADMIN_APPROVAL_SECRET?.trim() || process.env.SUPABASE_API_KEY?.trim() || '';
+    process.env.ADMIN_APPROVAL_SECRET?.trim() ||
+    process.env.SUPABASE_API_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    '';
   if (!secretSource) return ephemeralApprovalSecret;
   return crypto.createHash('sha256').update(`amity-admin-approval:${secretSource}`).digest();
 }
@@ -331,9 +351,15 @@ function timingSafeHexEquals(a: string, b: string): boolean {
 }
 
 function getSupabaseConfig() {
-  const restUrlRaw = process.env.SUPABASE_API_URL?.trim() || '';
-  const secretKey = process.env.SUPABASE_API_KEY?.trim() || '';
-  const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY?.trim() || '';
+  const restUrlRaw =
+    process.env.SUPABASE_API_URL?.trim() || process.env.SUPABASE_URL?.trim() || '';
+  const secretKey =
+    process.env.SUPABASE_API_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() ||
+    process.env.SUPABASE_SECRET_KEY?.trim() ||
+    '';
+  const publishableKey =
+    process.env.SUPABASE_PUBLISHABLE_KEY?.trim() || process.env.SUPABASE_ANON_KEY?.trim() || '';
 
   let baseOrigin = '';
   if (restUrlRaw && isSafeHttpsUrl(restUrlRaw)) {
@@ -1240,11 +1266,13 @@ async function requireMasterAdmin(req: AuthedRequest, res: Response, next: NextF
 
 function enrichPostRow(row: BlogPostRow, store: CmsStoreData): EnrichedBlogPost {
   const extras = store.postExtras[row.id] || {};
-  const category = extras.category_id
-    ? store.categories.find((c) => c.id === extras.category_id)
+  const resolvedCategoryId = extras.category_id ?? row.category_id ?? null;
+  const resolvedAuthorId = extras.author_id ?? row.author_id ?? null;
+  const category = resolvedCategoryId
+    ? store.categories.find((c) => c.id === resolvedCategoryId)
     : undefined;
-  const author = extras.author_id
-    ? store.authors.find((a) => a.id === extras.author_id)
+  const author = resolvedAuthorId
+    ? store.authors.find((a) => a.id === resolvedAuthorId)
     : store.authors[0];
 
   const effectiveStatus: WorkflowStatus =
@@ -1254,32 +1282,36 @@ function enrichPostRow(row: BlogPostRow, store: CmsStoreData): EnrichedBlogPost 
       ? extras.workflowStatus
       : 'draft';
 
+  const rowTags = Array.isArray(row.tags) ? row.tags : [];
+  const rowFaqs = Array.isArray(row.faqs) ? row.faqs : [];
+
   return {
     ...row,
     status: effectiveStatus,
     raw_status: row.status,
-    category_id: category?.id || extras.category_id || null,
+    category_id: category?.id || resolvedCategoryId || null,
     category_name: category?.name || row.focus_keyword || 'University Insights',
     category_slug: category?.slug || (row.focus_keyword ? slugify(row.focus_keyword) : 'insights'),
-    author_id: author?.id || extras.author_id || null,
+    author_id: author?.id || resolvedAuthorId || null,
     author_name: author?.name || `${UNIVERSITY_NAME} Editorial`,
     author_role: author?.role || 'Academic Advisory Desk',
     author_avatar: author?.avatar_url || '',
     author_bio: author?.bio || '',
-    tags: Array.isArray(extras.tags) ? extras.tags : [],
-    faqs: Array.isArray(extras.faqs) ? extras.faqs : [],
-    featured_image_alt: extras.featured_image_alt || row.title,
-    featured_image_title: extras.featured_image_title || row.title,
-    primary_keyword: extras.primary_keyword || row.focus_keyword || '',
-    robots: extras.robots || store.settings.default_robots || 'index, follow',
-    og_title: extras.og_title || '',
-    og_description: extras.og_description || '',
-    og_image: extras.og_image || '',
-    scheduled_at: extras.scheduled_at || null,
-    cta_enabled: extras.cta_enabled ?? store.settings.default_cta_enabled,
-    cta_title: extras.cta_title || '',
-    cta_button_text: extras.cta_button_text || store.settings.default_cta_button_text,
-    cta_course: extras.cta_course || '',
+    tags: Array.isArray(extras.tags) && extras.tags.length > 0 ? extras.tags : rowTags,
+    faqs: Array.isArray(extras.faqs) && extras.faqs.length > 0 ? extras.faqs : rowFaqs,
+    featured_image_alt: extras.featured_image_alt || row.featured_image_alt || row.title,
+    featured_image_title: extras.featured_image_title || row.featured_image_title || row.title,
+    primary_keyword: extras.primary_keyword || row.primary_keyword || row.focus_keyword || '',
+    robots: extras.robots || row.robots || store.settings.default_robots || 'index, follow',
+    og_title: extras.og_title || row.og_title || '',
+    og_description: extras.og_description || row.og_description || '',
+    og_image: extras.og_image || row.og_image || '',
+    scheduled_at: extras.scheduled_at ?? row.scheduled_at ?? null,
+    cta_enabled: extras.cta_enabled ?? row.cta_enabled ?? store.settings.default_cta_enabled,
+    cta_title: extras.cta_title || row.cta_title || '',
+    cta_button_text:
+      extras.cta_button_text || row.cta_button_text || store.settings.default_cta_button_text,
+    cta_course: extras.cta_course || row.cta_course || '',
     old_slugs: Array.isArray(extras.old_slugs) ? extras.old_slugs : [],
   };
 }
@@ -1475,26 +1507,41 @@ async function fetchPublishedAmityPosts(): Promise<EnrichedBlogPost[]> {
 async function getAdminDatabaseDiagnostics(publishedBlogCountFromAdmin?: number): Promise<{
   hasSecretKey: boolean;
   publicBlogReadOk: boolean;
+  publicStorageReadOk: boolean;
 }> {
   const cfg = getSupabaseConfig();
   const secretOk = hasTrueSecretKey(cfg);
   if (secretOk) {
-    return { hasSecretKey: true, publicBlogReadOk: true };
+    return { hasSecretKey: true, publicBlogReadOk: true, publicStorageReadOk: true };
   }
   const pubKey = cfg.publishableKey || cfg.secretKey;
   if (!cfg.restUrl || !pubKey) {
-    return { hasSecretKey: false, publicBlogReadOk: false };
+    return { hasSecretKey: false, publicBlogReadOk: false, publicStorageReadOk: false };
   }
   try {
-    const anonRes = await fetchWithTimeout(
-      `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
-        WEBSITE_ID
-      )}&status=eq.published&select=id&limit=1`,
-      { headers: buildSupabaseHeaders(pubKey) },
-      5000
-    );
+    const [anonRes, storageRes] = await Promise.all([
+      fetchWithTimeout(
+        `${cfg.restUrl}/blog_posts?website_id=eq.${encodeURIComponent(
+          WEBSITE_ID
+        )}&status=eq.published&select=id&limit=1`,
+        { headers: buildSupabaseHeaders(pubKey) },
+        5000
+      ),
+      cfg.storageUrl
+        ? fetchWithTimeout(
+            `${cfg.storageUrl}/object/list/${BLOG_STORAGE_BUCKET}`,
+            {
+              method: 'POST',
+              headers: buildSupabaseHeaders(pubKey),
+              body: JSON.stringify({ prefix: '', limit: 1 }),
+            },
+            5000
+          ).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const publicStorageReadOk = Boolean(storageRes && storageRes.ok);
     if (!anonRes.ok) {
-      return { hasSecretKey: false, publicBlogReadOk: false };
+      return { hasSecretKey: false, publicBlogReadOk: false, publicStorageReadOk };
     }
     const rows = (await anonRes.json()) as Array<{ id: string }>;
     const blockedByRls =
@@ -1504,9 +1551,10 @@ async function getAdminDatabaseDiagnostics(publishedBlogCountFromAdmin?: number)
     return {
       hasSecretKey: false,
       publicBlogReadOk: !blockedByRls,
+      publicStorageReadOk,
     };
   } catch {
-    return { hasSecretKey: false, publicBlogReadOk: false };
+    return { hasSecretKey: false, publicBlogReadOk: false, publicStorageReadOk: false };
   }
 }
 
@@ -3972,29 +4020,75 @@ async function startServer() {
             : `/blogs/${finalSlug}/`
           : payload.canonical_url;
 
-      const sbRes = await fetchWithTimeout(`${cfg.restUrl}/blog_posts`, {
+      const coreInsertPayload: Record<string, unknown> = {
+        website_id: WEBSITE_ID,
+        title: payload.title,
+        slug: finalSlug,
+        excerpt: payload.excerpt,
+        content: payload.content,
+        featured_image_url: payload.featured_image_url,
+        meta_title: payload.meta_title,
+        meta_description: payload.meta_description,
+        focus_keyword: payload.focus_keyword,
+        canonical_url: canonical,
+        status: payload.dbStatus,
+        created_by: admin.id,
+        published_at: payload.dbStatus === 'published' ? nowIso : null,
+        updated_at: nowIso,
+      };
+      const postCols = await getTableColumns('blog_posts');
+      const fullInsertPayload: Record<string, unknown> = { ...coreInsertPayload };
+      if (postCols.has('category_id')) fullInsertPayload.category_id = payload.extras.category_id || null;
+      if (postCols.has('author_id')) fullInsertPayload.author_id = payload.extras.author_id || null;
+      if (postCols.has('tags')) fullInsertPayload.tags = payload.extras.tags || [];
+      if (postCols.has('faqs')) fullInsertPayload.faqs = payload.extras.faqs || [];
+      if (postCols.has('featured_image_alt')) {
+        fullInsertPayload.featured_image_alt = payload.extras.featured_image_alt || null;
+      }
+      if (postCols.has('featured_image_title')) {
+        fullInsertPayload.featured_image_title = payload.extras.featured_image_title || null;
+      }
+      if (postCols.has('primary_keyword')) {
+        fullInsertPayload.primary_keyword = payload.extras.primary_keyword || null;
+      }
+      if (postCols.has('robots')) fullInsertPayload.robots = payload.extras.robots || 'index, follow';
+      if (postCols.has('og_title')) fullInsertPayload.og_title = payload.extras.og_title || null;
+      if (postCols.has('og_description')) {
+        fullInsertPayload.og_description = payload.extras.og_description || null;
+      }
+      if (postCols.has('og_image')) fullInsertPayload.og_image = payload.extras.og_image || null;
+      if (postCols.has('scheduled_at')) {
+        fullInsertPayload.scheduled_at = payload.extras.scheduled_at || null;
+      }
+      if (postCols.has('cta_enabled')) {
+        fullInsertPayload.cta_enabled = payload.extras.cta_enabled ?? true;
+      }
+      if (postCols.has('cta_title')) fullInsertPayload.cta_title = payload.extras.cta_title || null;
+      if (postCols.has('cta_button_text')) {
+        fullInsertPayload.cta_button_text = payload.extras.cta_button_text || null;
+      }
+      if (postCols.has('cta_course')) fullInsertPayload.cta_course = payload.extras.cta_course || null;
+
+      let sbRes = await fetchWithTimeout(`${cfg.restUrl}/blog_posts`, {
         method: 'POST',
         headers: {
           ...sbHeaders,
           Prefer: 'return=representation',
         },
-        body: JSON.stringify({
-          website_id: WEBSITE_ID,
-          title: payload.title,
-          slug: finalSlug,
-          excerpt: payload.excerpt,
-          content: payload.content,
-          featured_image_url: payload.featured_image_url,
-          meta_title: payload.meta_title,
-          meta_description: payload.meta_description,
-          focus_keyword: payload.focus_keyword,
-          canonical_url: canonical,
-          status: payload.dbStatus,
-          created_by: admin.id,
-          published_at: payload.dbStatus === 'published' ? nowIso : null,
-          updated_at: nowIso,
-        }),
+        body: JSON.stringify(fullInsertPayload),
       });
+
+      if (sbRes.status === 400 && Object.keys(fullInsertPayload).length > Object.keys(coreInsertPayload).length) {
+        cachedPostColumns = null;
+        sbRes = await fetchWithTimeout(`${cfg.restUrl}/blog_posts`, {
+          method: 'POST',
+          headers: {
+            ...sbHeaders,
+            Prefer: 'return=representation',
+          },
+          body: JSON.stringify(coreInsertPayload),
+        });
+      }
 
       if (!sbRes.ok) {
         const errText = await sbRes.text();
@@ -4168,32 +4262,77 @@ async function startServer() {
             : `/blogs/${finalSlug}/`
           : payload.canonical_url;
 
-      const sbRes = await fetchWithTimeout(
-        `${cfg.restUrl}/blog_posts?id=eq.${encodeURIComponent(id)}&website_id=eq.${encodeURIComponent(
-          WEBSITE_ID
-        )}`,
-        {
+      const corePatchPayload: Record<string, unknown> = {
+        title: payload.title,
+        slug: finalSlug,
+        excerpt: payload.excerpt,
+        content: payload.content,
+        featured_image_url: payload.featured_image_url,
+        meta_title: payload.meta_title,
+        meta_description: payload.meta_description,
+        focus_keyword: payload.focus_keyword,
+        canonical_url: nextCanonical,
+        status: payload.dbStatus,
+        published_at: publishedAt,
+        updated_at: nowIso,
+      };
+      const postCols = await getTableColumns('blog_posts');
+      const fullPatchPayload: Record<string, unknown> = { ...corePatchPayload };
+      if (postCols.has('category_id')) fullPatchPayload.category_id = payload.extras.category_id || null;
+      if (postCols.has('author_id')) fullPatchPayload.author_id = payload.extras.author_id || null;
+      if (postCols.has('tags')) fullPatchPayload.tags = payload.extras.tags || [];
+      if (postCols.has('faqs')) fullPatchPayload.faqs = payload.extras.faqs || [];
+      if (postCols.has('featured_image_alt')) {
+        fullPatchPayload.featured_image_alt = payload.extras.featured_image_alt || null;
+      }
+      if (postCols.has('featured_image_title')) {
+        fullPatchPayload.featured_image_title = payload.extras.featured_image_title || null;
+      }
+      if (postCols.has('primary_keyword')) {
+        fullPatchPayload.primary_keyword = payload.extras.primary_keyword || null;
+      }
+      if (postCols.has('robots')) fullPatchPayload.robots = payload.extras.robots || 'index, follow';
+      if (postCols.has('og_title')) fullPatchPayload.og_title = payload.extras.og_title || null;
+      if (postCols.has('og_description')) {
+        fullPatchPayload.og_description = payload.extras.og_description || null;
+      }
+      if (postCols.has('og_image')) fullPatchPayload.og_image = payload.extras.og_image || null;
+      if (postCols.has('scheduled_at')) {
+        fullPatchPayload.scheduled_at = payload.extras.scheduled_at || null;
+      }
+      if (postCols.has('cta_enabled')) {
+        fullPatchPayload.cta_enabled = payload.extras.cta_enabled ?? true;
+      }
+      if (postCols.has('cta_title')) fullPatchPayload.cta_title = payload.extras.cta_title || null;
+      if (postCols.has('cta_button_text')) {
+        fullPatchPayload.cta_button_text = payload.extras.cta_button_text || null;
+      }
+      if (postCols.has('cta_course')) fullPatchPayload.cta_course = payload.extras.cta_course || null;
+
+      const patchEndpoint = `${cfg.restUrl}/blog_posts?id=eq.${encodeURIComponent(id)}&website_id=eq.${encodeURIComponent(
+        WEBSITE_ID
+      )}`;
+
+      let sbRes = await fetchWithTimeout(patchEndpoint, {
+        method: 'PATCH',
+        headers: {
+          ...sbHeaders,
+          Prefer: 'return=representation',
+        },
+        body: JSON.stringify(fullPatchPayload),
+      });
+
+      if (sbRes.status === 400 && Object.keys(fullPatchPayload).length > Object.keys(corePatchPayload).length) {
+        cachedPostColumns = null;
+        sbRes = await fetchWithTimeout(patchEndpoint, {
           method: 'PATCH',
           headers: {
             ...sbHeaders,
             Prefer: 'return=representation',
           },
-          body: JSON.stringify({
-            title: payload.title,
-            slug: finalSlug,
-            excerpt: payload.excerpt,
-            content: payload.content,
-            featured_image_url: payload.featured_image_url,
-            meta_title: payload.meta_title,
-            meta_description: payload.meta_description,
-            focus_keyword: payload.focus_keyword,
-            canonical_url: nextCanonical,
-            status: payload.dbStatus,
-            published_at: publishedAt,
-            updated_at: nowIso,
-          }),
-        }
-      );
+          body: JSON.stringify(corePatchPayload),
+        });
+      }
 
       if (!sbRes.ok) {
         return res.status(sbRes.status === 401 || sbRes.status === 403 ? 403 : 502).json({

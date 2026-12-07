@@ -29,6 +29,7 @@ interface DashboardStats {
 interface DashboardDiagnostics {
   hasSecretKey: boolean;
   publicBlogReadOk: boolean;
+  publicStorageReadOk?: boolean;
   leadsReadOk?: boolean;
 }
 
@@ -119,19 +120,20 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({ onNaviga
 
   return (
     <div className="space-y-6">
-      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk || diagnostics.leadsReadOk === false) && (
-        <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-amber-900">
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
-            <div>
-              <p className="font-bold">Supabase Public Access Setup Needed</p>
-              <p className="text-amber-800 mt-0.5">
-                {!diagnostics.publicBlogReadOk || diagnostics.leadsReadOk === false
-                  ? 'Supabase RLS is currently blocking server reads/writes (published blogs or student leads). Set SUPABASE_API_KEY (sb_secret_...) on your server or run the SQL migration script in Settings.'
-                  : 'Server is running without a Supabase Secret Key (sb_secret_...). Set SUPABASE_API_KEY (sb_secret_...) on your server and run the SQL migration script in Settings so blogs, images, and leads sync reliably.'}
-              </p>
+      {diagnostics &&
+        (!diagnostics.publicBlogReadOk ||
+          diagnostics.leadsReadOk === false ||
+          diagnostics.publicStorageReadOk === false) && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs sm:text-sm text-amber-900">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Supabase Public Access Setup Needed</p>
+                <p className="text-amber-800 mt-0.5">
+                  Supabase RLS is currently blocking public reads or writes for published blogs, images, or student leads. Set SUPABASE_API_KEY (sb_secret_...) on your server or run the SQL migration script in Settings.
+                </p>
+              </div>
             </div>
-          </div>
           <button
             type="button"
             onClick={() => onNavigate('/admin/settings')}

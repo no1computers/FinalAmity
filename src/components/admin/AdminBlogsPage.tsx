@@ -36,6 +36,7 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
   const [diagnostics, setDiagnostics] = useState<{
     hasSecretKey: boolean;
     publicBlogReadOk: boolean;
+    publicStorageReadOk?: boolean;
   } | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
 
@@ -49,7 +50,11 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
       const blogsJson = await safeParseJsonResponse<{
         ok?: boolean;
         posts?: BlogPostRecord[];
-        diagnostics?: { hasSecretKey: boolean; publicBlogReadOk: boolean };
+        diagnostics?: {
+          hasSecretKey: boolean;
+          publicBlogReadOk: boolean;
+          publicStorageReadOk?: boolean;
+        };
         error?: string;
       }>(blogsRes);
       const catJson = await safeParseJsonResponse<{ ok?: boolean; categories?: BlogCategory[] }>(catRes);
@@ -247,26 +252,25 @@ export const AdminBlogsPage: React.FC<AdminBlogsPageProps> = ({ onNavigate }) =>
         </button>
       </div>
 
-      {diagnostics && (!diagnostics.hasSecretKey || !diagnostics.publicBlogReadOk) && (
-        <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-            <span>
-              <strong>Live Sync Notice:</strong> This host is not using the Supabase{' '}
-              <code>sb_secret_...</code> key or public read RLS yet. New blogs/images may disappear
-              on server restarts unless you run the SQL Migration in Settings or update{' '}
-              <code>SUPABASE_API_KEY</code>.
-            </span>
+      {diagnostics &&
+        (!diagnostics.publicBlogReadOk || diagnostics.publicStorageReadOk === false) && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl px-4 py-3 text-xs text-amber-900 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+              <span>
+                <strong>Live Sync Notice:</strong> Supabase RLS is currently blocking public reads for published blogs or storage images. Run the SQL Migration in Settings or set{' '}
+                <code>SUPABASE_API_KEY</code>.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/admin/settings')}
+              className="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-900 text-white font-semibold cursor-pointer shrink-0"
+            >
+              Fix in Settings
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('/admin/settings')}
-            className="px-3 py-1.5 rounded-lg bg-amber-800 hover:bg-amber-900 text-white font-semibold cursor-pointer shrink-0"
-          >
-            Fix in Settings
-          </button>
-        </div>
-      )}
+        )}
 
       {feedback && (
         <div
